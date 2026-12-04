@@ -2,6 +2,7 @@
 import { InlineKeyboard } from "grammy";
 import type { Grade } from "./claude";
 import type { DailyPlan } from "./env";
+import type { Stats } from "./flows";
 import type { Drill, Expression, PlanKey, Topic, Vocab } from "./repo";
 
 export function esc(text: string): string {
@@ -183,4 +184,55 @@ export function moreKeyboard(dueCount: number): InlineKeyboard {
     .text("📝 1 câu dịch", "more:d");
   if (dueCount > 0) kb.text(`🔁 Ôn ${dueCount} từ đến hạn`, "more:r");
   return kb;
+}
+
+// ------------------------------------------------------------------ thống kê
+
+const STATS_LABEL: Record<PlanKey, string> = { vocab: "📘 Từ mới", expression: "💬 Thành ngữ", drill: "📝 Câu dịch" };
+
+function viNumber(n: number): string {
+  return n.toFixed(1).replace(/\.0$/, "").replace(".", ",");
+}
+
+export function statsText(s: Stats): string {
+  const [, mm, dd] = s.today.split("-");
+  const lines: string[] = ["📊 <b>Tiến độ học</b>"];
+
+  const streak = s.streak.days > 0 ? `🔥 Chuỗi <b>${s.streak.days}</b> ngày liên tiếp` : "🔥 Chưa có chuỗi ngày học";
+  lines.push(s.streak.activeToday || s.streak.days === 0 ? streak : `${streak} <i>(hôm nay chưa học — học 1 mục để giữ chuỗi)</i>`);
+
+  lines.push("", `<b>Hôm nay</b> (${dd}/${mm})`);
+  for (const k of Object.keys(STATS_LABEL) as PlanKey[]) {
+    const done = s.plan[k] > 0 && s.sentToday[k] >= s.plan[k];
+    lines.push(`${STATS_LABEL[k]}: <b>${s.sentToday[k]}/${s.plan[k]}</b>${done ? " ✅" : ""}`);
+  }
+  lines.push(`🔁 Đã ôn: <b>${s.reviewedToday}</b> từ`);
+
+  const w = s.weekStats;
+  const topic = s.weekTopic ? ` · ${esc(s.weekTopic.name)}` : "";
+  lines.push("", `<b>Tuần này</b> (${esc(s.week)}${topic})`);
+  lines.push(`📘 Từ mới: <b>${w.newVocab}</b>`);
+  lines.push(`✅ Đã nhớ: <b>${w.remembered}</b> · 🔁 Ôn lại sau: <b>${w.later}</b>`);
+  lines.push(
+    `📝 Câu đã dịch: <b>${w.translations}</b>` + (w.avgScore !== null ? ` · điểm TB <b>${viNumber(w.avgScore)}</b>/10` : ""),
+  );
+
+  const t = s.totals;
+  lines.push("", "<b>Tổng</b>");
+  lines.push(`📚 Đang học: <b>${t.learning}</b> từ · 🎓 Đã thuộc: <b>${t.remembered}</b> từ`);
+  lines.push(`⭐ Yêu thích: <b>${t.favorites}</b> · 📌 Bạn tự thêm: <b>${t.userAdded}</b>`);
+
+  lines.push("");
+  if (s.dueCount === 0) lines.push("<b>Cần ôn</b>: không có từ nào đến hạn 👏");
+  else {
+    lines.push(`<b>Cần ôn</b>: <b>${s.dueCount}</b> từ đến hạn`);
+    for (const d of s.dueWords) lines.push(`• <b>${esc(d.word)}</b>${d.meaning_vi ? ` — ${esc(d.meaning_vi)}` : ""}`);
+    if (s.dueCount > s.dueWords.length) lines.push(`<i>… và ${s.dueCount - s.dueWords.length} từ khác</i>`);
+  }
+  return lines.join("\n");
+}
+
+/** Có từ đến hạn thì thêm nút ôn ngay (dùng lại handler more:r). */
+export function statsKeyboard(s: Stats): InlineKeyboard | undefined {
+  return s.dueCount > 0 ? new InlineKeyboard().text("🔁 Ôn ngay", "more:r") : undefined;
 }

@@ -18,7 +18,7 @@ import {
   vocabKeyboard,
 } from "./format";
 import * as repo from "./repo";
-import { isoWeekLabel, localTime } from "./time";
+import { addLocalDays, isoWeekLabel, isoWeekStart, localDayStartUtc, localTime, utcOffsetMinutes } from "./time";
 
 export const AWAITING_TRANSLATION = "awaiting_translation";
 const TRANSLATION_TTL_HOURS = 12;
@@ -194,4 +194,82 @@ export async function gradeAnswer(env: Env, api: Api, chatId: number, drillId: n
       { parse_mode: "HTML", reply_markup: next },
     );
   }
+}
+
+// ------------------------------------------------------------------ thống kê (/stats)
+
+export interface Stats {
+  today: string;
+  week: string;
+  weekTopic: { name: string; chosen: boolean } | null;
+  plan: DailyPlan;
+  sentToday: Record<repo.PlanKey, number>;
+  reviewedToday: number;
+  weekStats: repo.WeekStats;
+  totals: repo.TotalStats;
+  dueCount: number;
+  dueWords: { word: string; meaning_vi: string }[];
+  streak: { days: number; activeToday: boolean };
+}
+
+/**
+ * Chuỗi ngày học: đếm lùi các ngày liên tiếp có phản hồi. Hôm nay chưa học thì vẫn
+ * tính chuỗi đến hôm qua (chuỗi chưa đứt cho tới hết ngày hôm nay).
+ */
+export function computeStreak(activeDates: Iterable<string>, today: string): { days: number; activeToday: boolean } {
+  const set = new Set(activeDates);
+  const activeToday = set.has(today);
+  let day = activeToday ? today : addLocalDays(today, -1);
+  let days = 0;
+  while (set.has(day)) {
+    days++;
+    day = addLocalDays(day, -1);
+  }
+  return { days, activeToday };
+}
+
+export const STATS_DUE_LIMIT = 5;
+
+export async function getStats(env: Env, now: Date = new Date()): Promise<Stats> {
+  const config = loadConfig(env);
+  const tz = config.timezone;
+  const today = localTime(now, tz).date;
+  const week = isoWeekLabel(today);
+  const monday = isoWeekStart(today);
+  const nowIso = repo.isoNow(now);
+  const utc = (localDate: string) => repo.isoNow(localDayStartUtc(localDate, tz));
+
+  const [{ plan }, vocab, expression, drill, reviewedToday, weekStats, totals, dueCount, dueWords, dates, weekTopic] =
+    await Promise.all([
+      getPlan(env),
+      repo.countSentToday(env.DB, today, "vocab"),
+      repo.countSentToday(env.DB, today, "expression"),
+      repo.countSentToday(env.DB, today, "drill"),
+      repo.countReviewedToday(env.DB, today),
+      repo.getWeekStats(env.DB, {
+        fromDate: monday,
+        toDate: addLocalDays(monday, 6),
+        fromUtc: utc(monday),
+        toUtc: utc(addLocalDays(monday, 7)),
+      }),
+      repo.getTotalStats(env.DB),
+      repo.countDueVocab(env.DB, nowIso),
+      repo.listDueVocab(env.DB, nowIso, STATS_DUE_LIMIT),
+      repo.listActivityDates(env.DB, utcOffsetMinutes(now, tz)),
+      repo.getWeekTopic(env.DB, week),
+    ]);
+
+  return {
+    today,
+    week,
+    weekTopic: weekTopic ? { name: weekTopic.topic.name_vi || weekTopic.topic.name, chosen: weekTopic.chosen } : null,
+    plan,
+    sentToday: { vocab, expression, drill },
+    reviewedToday,
+    weekStats,
+    totals,
+    dueCount,
+    dueWords,
+    streak: computeStreak(dates, today),
+  };
 }

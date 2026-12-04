@@ -8,6 +8,7 @@ import {
   deliverVocab,
   type DeliverResult,
   getPlan,
+  getStats,
   gradeAnswer,
 } from "./flows";
 import {
@@ -22,6 +23,8 @@ import {
   moreKeyboard,
   planKeyboard,
   planText,
+  statsKeyboard,
+  statsText,
   type ShortType,
 } from "./format";
 import * as repo from "./repo";
@@ -39,7 +42,7 @@ const HELP = [
   "/add &lt;từ hoặc câu&gt; #chủ_đề — thêm vào kho cá nhân",
   "/more — học thêm ngoài kế hoạch ngày",
   "/settings — chỉnh số từ / thành ngữ / câu dịch mỗi ngày",
-  "/stats — xem tiến độ <i>(sắp có)</i>",
+  "/stats — xem tiến độ: hôm nay, tuần này, từ cần ôn, chuỗi ngày học",
   "",
   "Mặc định mỗi ngày bot tự gửi <b>3 từ vựng – 2 thành ngữ – 1 câu dịch</b>, rải đều theo khung giờ.",
   "Bấm <b>✅ Đã nhớ</b> để giãn lịch ôn (1 → 3 → 7 → 14 → 30 ngày), <b>🔁 Ôn lại sau</b> để gặp lại vào ngày mai.",
@@ -154,7 +157,10 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
     await handleAdd(ctx, env, raw, weekLabel());
   });
 
-  b.command("stats", (ctx) => ctx.reply("Tính năng này đang được xây dựng (giai đoạn 5)."));
+  b.command("stats", async (ctx) => {
+    const stats = await getStats(env);
+    await ctx.reply(statsText(stats), { parse_mode: "HTML", reply_markup: statsKeyboard(stats) });
+  });
 
   // ---------------------------------------------------------------- nút bấm
 

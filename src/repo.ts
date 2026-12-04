@@ -409,6 +409,133 @@ export async function countDueVocab(db: D1Database, now: string): Promise<number
   return row?.n ?? 0;
 }
 
+// ------------------------------------------------------------------ thống kê (/stats)
+
+/** Số lần gửi ôn từ vựng trong ngày địa phương (cả cron lẫn lệnh). */
+export async function countReviewedToday(db: D1Database, localDate: string): Promise<number> {
+  const row = await db
+    .prepare("SELECT COUNT(*) AS n FROM send_log WHERE local_date = ? AND item_type = 'vocab' AND is_review = 1")
+    .bind(localDate)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+export interface WeekStats {
+  newVocab: number;
+  remembered: number;
+  later: number;
+  translations: number;
+  /** Điểm trung bình các bài dịch đã chấm; null nếu chưa có bài nào có điểm. */
+  avgScore: number | null;
+}
+
+/**
+ * Số liệu một khoảng thời gian (thường là tuần ISO).
+ * fromDate/toDate: ngày địa phương (bao gồm cả hai đầu) cho cột send_log.local_date.
+ * fromUtc/toUtc: mốc UTC [from, to) tương ứng, cho các cột chỉ lưu giờ UTC.
+ */
+export async function getWeekStats(
+  db: D1Database,
+  r: { fromDate: string; toDate: string; fromUtc: string; toUtc: string },
+): Promise<WeekStats> {
+  const [sent, resp, att] = await Promise.all([
+    db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM send_log
+         WHERE item_type = 'vocab' AND is_review = 0 AND local_date BETWEEN ? AND ?`,
+      )
+      .bind(r.fromDate, r.toDate)
+      .first<{ n: number }>(),
+    // Chỉ đếm nút ✅ Đã nhớ / 🔁 Ôn lại sau trên thẻ từ & thành ngữ (câu dịch tự cập nhật khi chấm).
+    db
+      .prepare(
+        `SELECT COALESCE(SUM(response = 'remembered'), 0) AS rem, COALESCE(SUM(response = 'later'), 0) AS later
+         FROM send_log WHERE item_type IN ('vocab', 'expression') AND responded_at >= ? AND responded_at < ?`,
+      )
+      .bind(r.fromUtc, r.toUtc)
+      .first<{ rem: number; later: number }>(),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS n, AVG(score) AS avg FROM attempts
+         WHERE kind = 'translate' AND created_at >= ? AND created_at < ?`,
+      )
+      .bind(r.fromUtc, r.toUtc)
+      .first<{ n: number; avg: number | null }>(),
+  ]);
+  return {
+    newVocab: sent?.n ?? 0,
+    remembered: resp?.rem ?? 0,
+    later: resp?.later ?? 0,
+    translations: att?.n ?? 0,
+    avgScore: att?.avg ?? null, // AVG bỏ qua score NULL
+  };
+}
+
+export interface TotalStats {
+  learning: number;
+  remembered: number;
+  favorites: number;
+  userAdded: number;
+}
+
+export async function getTotalStats(db: D1Database): Promise<TotalStats> {
+  const row = await db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM review_items r JOIN vocabulary v ON v.id = r.item_id
+            WHERE r.item_type = 'vocab' AND r.status = 'learning' AND v.is_active = 1) AS learning,
+         (SELECT COUNT(*) FROM review_items r JOIN vocabulary v ON v.id = r.item_id
+            WHERE r.item_type = 'vocab' AND r.status = 'remembered' AND v.is_active = 1) AS remembered,
+         (SELECT COUNT(*) FROM review_items WHERE is_favorite = 1) AS favorites,
+         (SELECT COUNT(*) FROM vocabulary WHERE source = 'user')
+           + (SELECT COUNT(*) FROM expressions WHERE source = 'user') AS user_added`,
+    )
+    .first<{ learning: number; remembered: number; favorites: number; user_added: number }>();
+  return {
+    learning: row?.learning ?? 0,
+    remembered: row?.remembered ?? 0,
+    favorites: row?.favorites ?? 0,
+    userAdded: row?.user_added ?? 0,
+  };
+}
+
+/** Các từ đến hạn ôn, sớm nhất trước. */
+export async function listDueVocab(
+  db: D1Database,
+  now: string,
+  limit: number,
+): Promise<{ word: string; meaning_vi: string; next_review_at: string }[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT v.word, v.meaning_vi, r.next_review_at FROM review_items r JOIN vocabulary v ON v.id = r.item_id
+       WHERE r.item_type = 'vocab' AND r.status = 'learning' AND r.next_review_at <= ? AND v.is_active = 1
+       ORDER BY r.next_review_at LIMIT ?`,
+    )
+    .bind(now, limit)
+    .all<{ word: string; meaning_vi: string; next_review_at: string }>();
+  return results;
+}
+
+/**
+ * Các ngày địa phương (mới nhất trước) có ít nhất một phản hồi: bấm nút trên thẻ
+ * (send_log.responded_at) hoặc gửi bài dịch (attempts.created_at). Cả hai cột lưu giờ UTC
+ * nên dịch sang giờ địa phương bằng độ lệch múi giờ (phút), vd +420 cho UTC+7.
+ */
+export async function listActivityDates(db: D1Database, utcOffsetMinutes: number): Promise<string[]> {
+  const shift = `${utcOffsetMinutes >= 0 ? "+" : "-"}${Math.abs(utcOffsetMinutes)} minutes`;
+  const { results } = await db
+    .prepare(
+      `SELECT d FROM (
+         SELECT date(responded_at, ?) AS d FROM send_log WHERE responded_at IS NOT NULL
+         UNION
+         SELECT date(created_at, ?) AS d FROM attempts
+       ) WHERE d IS NOT NULL ORDER BY d DESC`,
+    )
+    .bind(shift, shift)
+    .all<{ d: string }>();
+  return results.map((r) => r.d);
+}
+
 /** Đánh dấu khung giờ đã chạy. false nếu đã chạy rồi (cron chạy lại). */
 export async function claimSlot(db: D1Database, localDate: string, slot: string): Promise<boolean> {
   const res = await db

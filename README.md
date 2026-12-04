@@ -90,6 +90,7 @@ npm run webhook -- https://nabot.<tên-tài-khoản>.workers.dev
 | `/translate` | gửi 1 câu tiếng Việt (ưu tiên mức 2–3); tin nhắn tiếp theo của bạn là bản dịch, Claude chấm điểm 0–10, chỉ lỗi thì / giới từ / collocation, gợi ý cách nói tự nhiên. Có nút Xem đáp án / Bỏ qua |
 | `/settings` | chỉnh số mục mỗi ngày bằng nút ➖ ➕, hoặc gõ `/settings vocab 5`, `/settings idiom 1`, `/settings drill 2`, `/settings reset` |
 | `/more` | học thêm ngoài kế hoạch: 1 từ mới / 1 thành ngữ / 1 câu dịch / ôn các từ đến hạn |
+| `/stats` | tiến độ: **hôm nay** (từ / thành ngữ / câu dịch so với kế hoạch, số từ đã ôn), **tuần này** (từ mới, số lần Đã nhớ / Ôn lại sau, số câu đã dịch + điểm TB, chủ đề tuần), **tổng** (đang học, đã thuộc, yêu thích, tự thêm), **cần ôn** (tối đa 5 từ đến hạn sớm nhất + nút 🔁 Ôn ngay) và 🔥 chuỗi ngày học liên tiếp. Ngày tính theo `TIMEZONE`; hôm nay chưa học thì chuỗi vẫn giữ đến hết ngày |
 | `/add <từ hoặc câu> #chủ_đề` | Claude điền phiên âm, nghĩa, ví dụ rồi lưu (source = user); có nút Hoàn tác |
 | ✅ Đã nhớ / 🔁 Ôn lại sau | lịch ôn 1 → 3 → 7 → 14 → 30 ngày; qua mốc cuối là đã thuộc. Ôn lại sau = về mốc 1 ngày |
 | ⭐ Lưu | bật/tắt yêu thích |

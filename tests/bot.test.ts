@@ -15,6 +15,8 @@ import { Api } from "grammy";
 import { type BotInfo, createBot } from "../src/bot";
 import { daySequence, runScheduled, targetUpTo } from "../src/scheduler";
 import type { Env } from "../src/env";
+import { isoNow } from "../src/repo";
+import { addLocalDays, isoWeekStart, localTime } from "../src/time";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -409,6 +411,110 @@ await test("cron dùng kế hoạch tự đặt", async () => {
   assert.equal(n("expression"), 2);
   assert.equal(n("drill"), 0);
   await command("/settings reset");
+});
+
+// ------------------------------------------------------------------ /stats
+
+const todayVN = localTime(new Date(), env.TIMEZONE!).date;
+/** Giờ Việt Nam (UTC+7, không có giờ mùa hè) -> ISO UTC như trong DB. */
+const vnToUtc = (date: string, hhmm: string) => isoNow(new Date(`${date}T${hhmm}:00+07:00`));
+const statsMsg = async () => (await command("/stats")).find((c) => c.method === "sendMessage")!;
+const logRow = (type: string, id: number, localDate: string, response: string | null, respondedAt: string | null) =>
+  sqlite
+    .prepare(
+      `INSERT INTO send_log (item_type, item_id, sent_at, local_date, trigger, is_review, response, responded_at)
+       VALUES (?, ?, ?, ?, 'command', 0, ?, ?)`,
+    )
+    .run(type, id, vnToUtc(localDate, "08:00"), localDate, response, respondedAt);
+
+await test("/stats: tiến độ hôm nay, tuần này (giờ địa phương) và tổng", async () => {
+  // Bắt đầu sạch (các kịch bản cron ở trên ghi dữ liệu cho ngày khác).
+  sqlite.exec("DELETE FROM send_log; DELETE FROM review_items; DELETE FROM attempts; DELETE FROM conversation_state; DELETE FROM settings;");
+  const ids: number[] = [];
+  for (let i = 0; i < 2; i++) {
+    const msg = (await command("/vocab")).find((c) => c.method === "sendMessage")!;
+    ids.push(Number(buttons(msg)[0].split(":")[2]));
+  }
+  await command("/idiom");
+  const [a, b] = ids;
+  await press(`rv:v:${a}:rem`);
+  await press(`rv:v:${b}:later`);
+  await press(`fav:v:${a}`);
+  // Ôn 1 từ: không tính vào 2/3 từ mới.
+  sqlite.prepare("UPDATE review_items SET next_review_at = '2000-01-01T00:00:00Z' WHERE item_type='vocab' AND item_id=?").run(b);
+  assert.match(textOf(await command("/vocab")), /Ôn tập/);
+  // 1 từ đã thuộc, 2 mục tự thêm.
+  const other = q<{ id: number }>("SELECT id FROM vocabulary WHERE id NOT IN (?, ?) LIMIT 1", a, b).id;
+  sqlite.prepare("INSERT INTO review_items (item_type, item_id, status, stage) VALUES ('vocab', ?, 'remembered', 5)").run(other);
+  sqlite.exec(`INSERT INTO vocabulary (word, word_key, meaning_vi, source) VALUES ('stats-user-word', 'stats-user-word', 'x', 'user');
+               INSERT INTO expressions (phrase, phrase_key, meaning_vi, source) VALUES ('stats user phrase', 'stats user phrase', 'x', 'user');`);
+  // Từ mới tuần trước: không tính vào tuần này.
+  const monday = isoWeekStart(todayVN);
+  logRow("vocab", other, addLocalDays(monday, -1), null, null);
+  // Bài dịch: 00:30 sáng thứ Hai (giờ VN) = 17:30 Chủ nhật UTC -> thuộc tuần này;
+  // 23:30 tối Chủ nhật tuần trước (giờ VN) -> không tính.
+  const att = sqlite.prepare("INSERT INTO attempts (kind, item_type, item_id, user_text, score, created_at) VALUES ('translate', 'drill', 1, 'x', ?, ?)");
+  att.run(8, vnToUtc(monday, "00:30"));
+  att.run(2, vnToUtc(addLocalDays(monday, -1), "23:30"));
+  att.run(6, isoNow());
+  att.run(null, isoNow()); // chưa chấm được: tính số câu, không tính điểm
+
+  const text = (await statsMsg()).payload.text as string;
+  assert.match(text, /📘 Từ mới: <b>2\/3<\/b>\n/);
+  assert.match(text, /💬 Thành ngữ: <b>1\/2<\/b>\n/);
+  assert.match(text, /📝 Câu dịch: <b>0\/1<\/b>\n/);
+  assert.match(text, /🔁 Đã ôn: <b>1<\/b> từ/);
+  assert.match(text, /Tuần này<\/b> \(\d{4}-W\d{2} · Công sở/);
+  assert.match(text, /📘 Từ mới: <b>2<\/b>\n/);
+  assert.match(text, /✅ Đã nhớ: <b>1<\/b> · 🔁 Ôn lại sau: <b>1<\/b>/);
+  assert.match(text, /📝 Câu đã dịch: <b>3<\/b> · điểm TB <b>7<\/b>\/10/);
+  assert.match(text, /📚 Đang học: <b>2<\/b> từ · 🎓 Đã thuộc: <b>1<\/b> từ/);
+  assert.match(text, /⭐ Yêu thích: <b>1<\/b> · 📌 Bạn tự thêm: <b>2<\/b>/);
+  assert.match(text, /không có từ nào đến hạn/);
+
+  await command("/vocab");
+  assert.match((await statsMsg()).payload.text, /📘 Từ mới: <b>3\/3<\/b> ✅/);
+});
+
+await test("/stats: từ đến hạn (tối đa 5, sớm nhất trước) và nút Ôn ngay", async () => {
+  assert.equal((await statsMsg()).payload.reply_markup, undefined, "không có từ đến hạn thì không có nút");
+  const words = sqlite
+    .prepare("SELECT id, word FROM vocabulary WHERE source = 'seed' AND id NOT IN (SELECT item_id FROM review_items WHERE item_type='vocab') LIMIT 7")
+    .all() as { id: number; word: string }[];
+  words.forEach((w, i) =>
+    sqlite
+      .prepare("INSERT INTO review_items (item_type, item_id, status, stage, next_review_at) VALUES ('vocab', ?, 'learning', 1, ?)")
+      .run(w.id, `2000-01-0${i + 1}T00:00:00Z`),
+  );
+  const msg = await statsMsg();
+  const text = msg.payload.text as string;
+  assert.match(text, /Cần ôn<\/b>: <b>7<\/b> từ đến hạn/);
+  const bullets = text.split("\n").filter((l) => l.startsWith("• "));
+  assert.equal(bullets.length, 5);
+  assert.ok(bullets[0].includes(words[0].word.replace(/&/g, "&amp;")), "từ đến hạn sớm nhất đứng đầu");
+  assert.match(text, /… và 2 từ khác/);
+  assert.deepEqual(buttons(msg), ["more:r"]);
+  const rv = await press("more:r");
+  assert.ok(rv.some((c) => c.method === "sendMessage" && /Ôn tập/.test(c.payload.text)));
+});
+
+await test("/stats: chuỗi ngày học liên tiếp theo giờ địa phương", async () => {
+  sqlite.exec("DELETE FROM send_log; DELETE FROM attempts;");
+  assert.match((await statsMsg()).payload.text, /Chưa có chuỗi ngày học/);
+  const d = (n: number) => addLocalDays(todayVN, -n);
+  logRow("vocab", 1, d(1), "remembered", vnToUtc(d(1), "12:00"));
+  // 00:30 sáng giờ VN = hôm trước theo UTC: vẫn phải tính cho ngày d(2).
+  sqlite.prepare("INSERT INTO attempts (kind, item_type, item_id, user_text, score, created_at) VALUES ('translate', 'drill', 1, 'x', 5, ?)").run(vnToUtc(d(2), "00:30"));
+  // d(3) nghỉ -> chuỗi đứt; d(4) không được tính.
+  logRow("expression", 1, d(4), "later", vnToUtc(d(4), "20:00"));
+  // Hôm nay chưa học: chuỗi vẫn giữ đến hôm qua.
+  const before = (await statsMsg()).payload.text as string;
+  assert.match(before, /Chuỗi <b>2<\/b> ngày liên tiếp <i>\(hôm nay chưa học/);
+  // Học hôm nay (bấm nút) -> 3 ngày.
+  const msg = (await press("more:v")).find((c) => c.method === "sendMessage")!;
+  await press(`rv:v:${Number(buttons(msg)[0].split(":")[2])}:rem`);
+  const after = (await statsMsg()).payload.text as string;
+  assert.match(after, /Chuỗi <b>3<\/b> ngày liên tiếp\n/);
 });
 
 await test("thẻ HTML không có thẻ lạ (Telegram chỉ nhận b/i/code)", async () => {
