@@ -1,0 +1,21 @@
+topic,source_vi,sample_en,alt_en,key_hint,category,level
+workplace_tech,Tôi đang điều tra nguyên nhân gốc của lỗi này.,I'm looking into the root cause of this bug.,I'm investigating the root cause of this issue.,look into / investigate; root cause,Software,2
+workplace_tech,Bạn có thể gửi tôi các bước để tái hiện lỗi không?,Could you send me the steps to reproduce the bug?,Can you share the steps to reproduce the issue?,steps to reproduce,Software,2
+workplace_tech,Chúng tôi sẽ triển khai bản vá lên môi trường thật tối nay.,We'll deploy the fix to production tonight.,We're going to push the hotfix to production tonight.,deploy ... to production,Software,2
+workplace_tech,Tính năng này nằm ngoài phạm vi của sprint hiện tại.,This feature is out of scope for the current sprint.,This feature isn't in scope for this sprint.,out of scope,Software,2
+workplace_tech,Tôi cần thêm hai ngày để hoàn thành việc kiểm thử.,I need two more days to finish testing.,I need an extra two days to complete the testing.,two more days / an extra two days; finish + V-ing,Software,1
+workplace_tech,Nếu có gì thay đổi thì nhớ cập nhật cho tôi nhé.,"If anything changes, please keep me in the loop.","Let me know if anything changes.",keep someone in the loop,Communication,2
+workplace_tech,Đây chỉ là cách xử lý tạm thời; chúng ta vẫn cần một bản sửa lâu dài.,"This is just a workaround; we still need a permanent fix.","It's only a temporary workaround — we still need a proper fix.",workaround vs permanent fix,Software,3
+workplace_tech,Việc chuyển sang cơ sở dữ liệu mới có khả thi trong tháng này không?,Is it feasible to migrate to the new database this month?,Can we realistically migrate to the new database this month?,Is it feasible to + V,Software,3
+workplace_tech,Hãy ưu tiên những lỗi ảnh hưởng tới khách hàng.,Let's prioritize the bugs that affect customers.,Let's focus first on the bugs affecting customers.,prioritize; affect (v) không phải effect,Software,2
+workplace_tech,Tôi đã làm việc ở công ty này được ba năm.,I have worked at this company for three years.,I've been working at this company for three years.,hiện tại hoàn thành + for,Workplace,1
+meetings_communication,Cho tôi xác nhận lại: hạn chót là thứ Sáu này đúng không?,"Just to clarify, the deadline is this Friday, right?","Just to confirm, is the deadline this Friday?",Just to clarify; this Friday (không dùng on),Meetings,2
+meetings_communication,Để tôi kiểm tra lại rồi phản hồi bạn sau.,Let me double-check and get back to you.,I'll check and get back to you.,get back to someone,Meetings,2
+meetings_communication,Xin lỗi vì trả lời muộn; hôm qua tôi nghỉ phép.,"Sorry for the late reply; I was on leave yesterday.","Apologies for the delayed response — I was off yesterday.",on leave / off; late reply,Email,2
+meetings_communication,Bạn có thể giải thích từng bước quy trình này cho tôi không?,Could you walk me through this process?,Can you explain this process to me step by step?,walk someone through,Meetings,3
+meetings_communication,Chúng ta dời cuộc họp sang chiều thứ Năm được không?,Can we move the meeting to Thursday afternoon?,Could we reschedule the meeting to Thursday afternoon?,move / reschedule ... to; on Thursday afternoon,Meetings,2
+meetings_communication,Tôi đồng ý với ý tưởng đó nhưng lo ngại về thời gian.,"I agree with that idea, but I'm concerned about the timeline.","I like the idea, but I'm worried about the timeline.",agree with; be concerned about,Meetings,2
+meetings_communication,Vui lòng xem báo cáo trong tệp đính kèm.,Please find the report attached.,Please find attached the report. | I've attached the report.,Please find attached,Email,2
+meetings_communication,Mình nói chuyện riêng về vấn đề này sau cuộc họp nhé.,Let's take this offline after the meeting.,Let's discuss this separately after the meeting.,take something offline,Meetings,3
+everyday_travel,Tôi muốn đổi chuyến bay sang ngày mai được không?,Is it possible to change my flight to tomorrow?,Could I change my flight to tomorrow?,Is it possible to + V; change ... to,Travel,2
+everyday_travel,Khách sạn có dịch vụ đưa đón sân bay không?,Does the hotel offer an airport shuttle?,Is there an airport shuttle service at the hotel?,offer / provide; airport shuttle,Travel,2

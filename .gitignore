@@ -1,0 +1,10 @@
+# Node / Cloudflare
+node_modules/
+.wrangler/
+.dev.vars
+data/build/
+
+# Python (chỉ dùng cho tools/import_pdfs.py)
+.venv/
+__pycache__/
+*.pyc

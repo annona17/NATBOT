@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nabot",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+
+  // Cơ sở dữ liệu D1. Chạy `npx wrangler d1 create nabot` rồi dán database_id vào đây.
+  // database_id thật của D1 trên Cloudflare (vùng APAC).
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "nabot",
+      "database_id": "173e784b-4dfd-4912-81fa-400c65f82b06",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  // Cron chạy mỗi 30 phút (giờ UTC); code tự kiểm tra có trùng khung giờ gửi tin hay không.
+  // Chỉ dùng 1 trong 5 cron trigger của gói Free.
+  "triggers": {
+    "crons": ["*/30 * * * *"]
+  },
+
+  // Cấu hình không bí mật. Bí mật (token, API key) đặt bằng `npx wrangler secret put <TÊN>`
+  // và khi chạy trên máy thì đặt trong file .dev.vars (xem .dev.vars.example).
+  "vars": {
+    "TIMEZONE": "Asia/Ho_Chi_Minh",
+    "SEND_SLOTS": "08:00,11:30,14:00,17:30,21:00",
+    "DAILY_VOCAB_QUOTA": "3",
+    "DAILY_EXPRESSION_QUOTA": "2",
+    "DAILY_DRILL_QUOTA": "1",
+    "ANTHROPIC_MODEL": "claude-haiku-5-5"
+  },
+
+  "observability": {
+    "enabled": true
+  }
+}

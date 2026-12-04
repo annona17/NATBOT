@@ -1,0 +1,143 @@
+# NABOT — bot Telegram học tiếng Anh cá nhân
+
+3 luồng: từ vựng theo chủ đề tuần (gửi từng từ, 3–5 từ/ngày) · thành ngữ & câu hay · luyện dịch Việt → Anh.
+
+Chạy trên **Cloudflare Workers + D1** (gói Free): Telegram gọi webhook vào Worker,
+Cron Trigger mỗi 30 phút kiểm tra khung giờ để gửi tin.
+
+## Cấu trúc
+
+```
+data/content/            NỘI DUNG TĨNH — sửa bằng Excel / trình soạn thảo
+  topics.yaml              danh sách chủ đề tuần
+  vocabulary/*.csv         từ vựng            (khóa: cột word)
+  expressions/*.csv        thành ngữ, câu hay (khóa: cột phrase)
+  drills/*.csv             câu luyện dịch     (khóa: cột source_vi)
+migrations/              lược đồ D1 (SQL)
+scripts/sync-content.ts  CSV/YAML → SQL → D1
+scripts/info.sql         thống kê nhanh
+src/                     mã Worker (index.ts: webhook + cron; bot.ts: lệnh Telegram)
+tools/import_pdfs.py     tách 2 file PDF tài liệu thành CSV (Python, chạy trên máy)
+wrangler.jsonc           cấu hình Worker, D1, cron, biến môi trường
+```
+
+## Nội dung
+
+- Mỗi thư mục có thể có nhiều file CSV; thêm file mới là được.
+- Cột `topic` phải là một `key` trong `topics.yaml`.
+- Sửa xong chạy `npm run sync:remote`. Tiến độ học **không** mất: dòng bị xóa khỏi CSV chỉ bị ẩn;
+  mục bạn thêm qua `/add` không bị ghi đè; trùng khóa giữa các file thì gộp, ưu tiên dòng đầy đủ hơn.
+- Lưu bằng **CSV UTF-8** khi sửa trong Excel để giữ tiếng Việt.
+
+| File | Nguồn | Ghi chú |
+|---|---|---|
+| `vocabulary/toeic_600.csv` | tách từ PDF TOEIC | chưa có ví dụ / lưu ý cách dùng |
+| `vocabulary/tech_software.csv` | soạn tay | từ vựng phần mềm, đủ ví dụ |
+| `expressions/idioms.csv` | soạn tay | thành ngữ + câu dùng trong họp / email |
+| `drills/phrases_1000.csv` | tách từ PDF 1000 cụm từ | câu ngắn, mức cơ bản |
+| `drills/work_tech.csv` | soạn tay | câu công việc, mức 2–3 |
+
+`tools/import_pdfs.py` tạo lại 2 file từ PDF và **ghi đè** chúng — đã sửa tay thì đổi tên trước.
+
+## Dữ liệu động (bot tự ghi)
+
+| Bảng | Nội dung |
+|---|---|
+| `topic_weeks` | chủ đề đã chọn cho từng tuần |
+| `review_items` | tiến độ ôn ngắt quãng từng mục (mốc, ngày ôn tiếp, yêu thích) |
+| `send_log` | mỗi tin đã gửi + bạn bấm gì; chặn gửi trùng một khung giờ |
+| `attempts` | bài dịch / câu đặt thử + nhận xét của Claude |
+| `conversation_state` | bot đang chờ bạn trả lời gì (Worker không có bộ nhớ giữa các lần chạy) |
+| `settings` | cài đặt đổi qua bot |
+
+## Thiết lập lần đầu
+
+```powershell
+npm install
+npx wrangler login                 # đăng nhập Cloudflare trên trình duyệt
+npx wrangler d1 create nabot       # dán database_id vào wrangler.jsonc
+npm run db:migrate:remote
+npm run sync:remote
+npm run info:remote
+```
+
+Bí mật (một lần cho mỗi giá trị):
+
+```powershell
+npx wrangler secret put TELEGRAM_BOT_TOKEN
+npx wrangler secret put OWNER_TELEGRAM_ID
+npx wrangler secret put WEBHOOK_SECRET
+npx wrangler secret put ANTHROPIC_API_KEY
+```
+
+Deploy rồi đăng ký webhook (cần `TELEGRAM_BOT_TOKEN` và `WEBHOOK_SECRET` trong `.dev.vars`,
+trùng với secret đã đặt cho Worker):
+
+```powershell
+npm run deploy
+npm run webhook -- https://nabot.<tên-tài-khoản>.workers.dev
+```
+
+`npm run webhook -- --info` để xem trạng thái webhook.
+
+## Lệnh trong Telegram
+
+| Lệnh / nút | Việc |
+|---|---|
+| `/topic` | xem / chọn chủ đề tuần (lưu theo tuần ISO, tuần mới chưa chọn thì dùng chủ đề gần nhất) |
+| `/vocab` | gửi 1 từ: từ đến hạn ôn trước, rồi từ mới theo chủ đề tuần. Đủ kế hoạch ngày thì hỏi học thêm |
+| `/idiom` | gửi 1 thành ngữ / câu hay chưa gửi, ưu tiên chủ đề tuần |
+| `/translate` | gửi 1 câu tiếng Việt (ưu tiên mức 2–3); tin nhắn tiếp theo của bạn là bản dịch, Claude chấm điểm 0–10, chỉ lỗi thì / giới từ / collocation, gợi ý cách nói tự nhiên. Có nút Xem đáp án / Bỏ qua |
+| `/settings` | chỉnh số mục mỗi ngày bằng nút ➖ ➕, hoặc gõ `/settings vocab 5`, `/settings idiom 1`, `/settings drill 2`, `/settings reset` |
+| `/more` | học thêm ngoài kế hoạch: 1 từ mới / 1 thành ngữ / 1 câu dịch / ôn các từ đến hạn |
+| `/add <từ hoặc câu> #chủ_đề` | Claude điền phiên âm, nghĩa, ví dụ rồi lưu (source = user); có nút Hoàn tác |
+| ✅ Đã nhớ / 🔁 Ôn lại sau | lịch ôn 1 → 3 → 7 → 14 → 30 ngày; qua mốc cuối là đã thuộc. Ôn lại sau = về mốc 1 ngày |
+| ⭐ Lưu | bật/tắt yêu thích |
+
+Từ lấy từ PDF chưa có ví dụ: lần đầu gửi, bot nhờ Claude điền lưu ý + câu ví dụ và lưu thẳng vào D1.
+`sync` không xóa phần này (ô trống trong CSV không ghi đè nội dung đã có).
+
+Model Claude đặt ở `ANTHROPIC_MODEL` trong `wrangler.jsonc` (đang dùng `claude-haiku-5-5`).
+
+## Kế hoạch mỗi ngày
+
+Mặc định **3 từ vựng – 2 thành ngữ – 1 câu dịch** (`DAILY_*_QUOTA` trong `wrangler.jsonc`).
+Giá trị đặt qua `/settings` lưu trong D1 (bảng `settings`) và đè lên mặc định; `/settings reset` để quay lại.
+
+Cron chạy mỗi 30 phút. Ở mỗi khung giờ (`SEND_SLOTS`), bot gửi:
+- 1 từ đến hạn ôn (nếu có) — không tính vào kế hoạch;
+- phần kế hoạch của khung đó: từ vựng và thành ngữ xen kẽ, câu dịch ở khung cuối ngày.
+  Với 3-2-1 và 5 khung: 08:00 từ · 11:30 thành ngữ · 14:00 từ · 17:30 thành ngữ · 21:00 từ + câu dịch.
+
+Lỡ một khung (cron lỗi) thì khung sau gửi bù; cron chạy lại cùng khung không gửi trùng (bảng `slot_runs`).
+Học thêm bằng lệnh hay `/more` **không** làm giảm phần bot tự gửi.
+
+## Kiểm thử
+
+`npm run sync:sql && npm test` chạy các kịch bản bot với D1 giả lập (node:sqlite) và Telegram
+giả lập — không cần tài khoản, mạng hay `workerd.exe`.
+
+## Lưu ý trên máy này: Smart App Control
+
+Windows 11 trên máy này bật **Smart App Control**, chặn `workerd.exe` (bộ chạy Workers cục bộ,
+không có chữ ký số). Vì vậy các lệnh `--local` (`npm run dev`, `db:migrate:local`, `sync:local`,
+`info:local`) **không chạy được ở đây**. Cách làm việc thay thế:
+
+- Dùng D1 trên Cloudflare (`--remote`) — không cần `workerd.exe`.
+- Thử Worker bằng `npx wrangler dev --remote` (chạy trên hạ tầng Cloudflare).
+- Hoặc chạy dự án trong WSL (Linux) nếu muốn mọi thứ chạy cục bộ.
+
+Không nên tắt Smart App Control chỉ vì việc này: tắt rồi thì không bật lại được nếu không cài lại Windows.
+
+## Lệnh
+
+| Lệnh | Việc |
+|---|---|
+| `npm run typecheck` | kiểm tra kiểu TypeScript |
+| `npm run sync:sql` | chỉ sinh `data/build/sync.sql` để xem |
+| `npm run sync:remote` | đồng bộ nội dung lên D1 |
+| `npm run info:remote` | số lượng nội dung theo chủ đề |
+| `npm run db:migrate:remote` | áp migration mới |
+| `npm run deploy` | đưa Worker lên Cloudflare |
+| `npm run webhook -- <url>` | đăng ký webhook + menu lệnh với Telegram |
+| `npm test` | chạy kịch bản kiểm thử |

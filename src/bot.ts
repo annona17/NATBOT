@@ -1,0 +1,415 @@
+import { Bot, type Context, GrammyError, InlineKeyboard } from "grammy";
+import { analyzeAddition, ClaudeError } from "./claude";
+import { type Env, loadConfig, PLAN_LIMITS } from "./env";
+import {
+  AWAITING_TRANSLATION,
+  deliverDrill,
+  deliverExpression,
+  deliverVocab,
+  type DeliverResult,
+  getPlan,
+  gradeAnswer,
+} from "./flows";
+import {
+  esc,
+  expressionCard,
+  favOnlyKeyboard,
+  topicKeyboard,
+  vocabCard,
+  vocabKeyboard,
+  expressionKeyboard,
+  answerBlock,
+  moreKeyboard,
+  planKeyboard,
+  planText,
+  type ShortType,
+} from "./format";
+import * as repo from "./repo";
+import { isoWeekLabel, localTime } from "./time";
+
+export type BotInfo = Bot["botInfo"];
+
+const HELP = [
+  "<b>NABOT</b> — học tiếng Anh mỗi ngày",
+  "",
+  "/topic — chọn hoặc xem chủ đề tuần",
+  "/vocab — nhận 1 từ vựng tiếp theo",
+  "/idiom — nhận 1 thành ngữ / câu hay",
+  "/translate — luyện dịch Việt → Anh (nhắn bản dịch, Claude chấm)",
+  "/add &lt;từ hoặc câu&gt; #chủ_đề — thêm vào kho cá nhân",
+  "/more — học thêm ngoài kế hoạch ngày",
+  "/settings — chỉnh số từ / thành ngữ / câu dịch mỗi ngày",
+  "/stats — xem tiến độ <i>(sắp có)</i>",
+  "",
+  "Mặc định mỗi ngày bot tự gửi <b>3 từ vựng – 2 thành ngữ – 1 câu dịch</b>, rải đều theo khung giờ.",
+  "Bấm <b>✅ Đã nhớ</b> để giãn lịch ôn (1 → 3 → 7 → 14 → 30 ngày), <b>🔁 Ôn lại sau</b> để gặp lại vào ngày mai.",
+].join("\n");
+
+// Giữ thông tin bot giữa các request trong cùng isolate để khỏi gọi getMe mỗi lần.
+let cachedBotInfo: BotInfo | undefined;
+
+const TYPE_MAP: Record<ShortType, "vocab" | "expression"> = { v: "vocab", e: "expression" };
+
+/** botInfo: truyền vào khi chạy thử để khỏi gọi getMe. */
+export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
+  const config = loadConfig(env);
+  if (botInfo) cachedBotInfo = botInfo;
+  const bot = new Bot(env.TELEGRAM_BOT_TOKEN, cachedBotInfo ? { botInfo: cachedBotInfo } : {});
+  if (!cachedBotInfo) {
+    await bot.init();
+    cachedBotInfo = bot.botInfo;
+  }
+
+  // Bot cá nhân: bỏ qua mọi người khác chủ sở hữu.
+  bot.use(async (ctx, next) => {
+    if (!config.ownerId || ctx.from?.id !== config.ownerId) return;
+    await next();
+  });
+
+  // Webhook không dùng bot.catch (chỉ dành cho polling): bắt lỗi bằng errorBoundary.
+  const b = bot.errorBoundary(async (err) => {
+    // Bấm lại nút đang chọn / bấm 2 lần: Telegram từ chối sửa tin thành nội dung y hệt. Không phải lỗi thật.
+    if (err.error instanceof GrammyError && err.error.description.includes("message is not modified")) {
+      if (err.ctx.callbackQuery) await err.ctx.answerCallbackQuery().catch(() => {});
+      return;
+    }
+    console.error("Bot error", err.error);
+    const msg = err.error instanceof ClaudeError ? err.error.message : "Có lỗi xảy ra, thử lại sau nhé.";
+    try {
+      await err.ctx.reply(`⚠️ ${msg}`);
+    } catch {
+      /* bỏ qua */
+    }
+  });
+
+  const weekLabel = () => isoWeekLabel(localTime(new Date(), config.timezone).date);
+
+  // ---------------------------------------------------------------- lệnh
+
+  b.command(["start", "help"], (ctx) => ctx.reply(HELP, { parse_mode: "HTML" }));
+
+  b.command("topic", async (ctx) => {
+    const week = weekLabel();
+    const [current, topics] = await Promise.all([repo.getWeekTopic(env.DB, week), repo.listTopics(env.DB)]);
+    const text = current
+      ? `Chủ đề tuần ${week}: <b>${esc(current.topic.name_vi || current.topic.name)}</b>` +
+        (current.chosen ? "" : " <i>(mặc định, chưa chọn)</i>") +
+        `\n${esc(current.topic.description)}\n\nChọn chủ đề khác:`
+      : "Chưa có chủ đề nào. Hãy chạy đồng bộ nội dung trước.";
+    await ctx.reply(text, { parse_mode: "HTML", reply_markup: topicKeyboard(topics, current?.topic.id ?? null) });
+  });
+
+  b.command("vocab", async (ctx) => {
+    await ctx.replyWithChatAction("typing");
+    await replyDeliver(ctx, await deliverVocab(env, ctx.api, ctx.chat.id, { trigger: "command" }), "từ vựng");
+  });
+
+  b.command("idiom", async (ctx) => {
+    await replyDeliver(ctx, await deliverExpression(env, ctx.api, ctx.chat.id, { trigger: "command" }), "thành ngữ");
+  });
+
+  b.command("translate", async (ctx) => {
+    await replyDeliver(ctx, await deliverDrill(env, ctx.api, ctx.chat.id, { trigger: "command" }), "câu dịch");
+  });
+
+  b.command("more", async (ctx) => {
+    const due = await repo.countDueVocab(env.DB, repo.isoNow());
+    await ctx.reply("📚 Học thêm ngoài kế hoạch ngày (không giới hạn, không làm giảm phần bot tự gửi):", {
+      reply_markup: moreKeyboard(due),
+    });
+  });
+
+  b.command("settings", async (ctx) => {
+    // Cho phép gõ nhanh: /settings vocab 5 | /settings reset
+    const [key, value] = ctx.match.trim().toLowerCase().split(/\s+/);
+    const alias: Record<string, repo.PlanKey> = {
+      vocab: "vocab", tu: "vocab", "từ": "vocab",
+      idiom: "expression", expression: "expression", "thành_ngữ": "expression",
+      drill: "drill", translate: "drill", "dịch": "drill",
+    };
+    if (key === "reset") await repo.resetPlan(env.DB);
+    else if (key && alias[key] && value !== undefined) {
+      const n = Number.parseInt(value, 10);
+      const k = alias[key];
+      if (Number.isNaN(n) || n < 0 || n > PLAN_LIMITS[k]) {
+        await ctx.reply(`Giá trị phải từ 0 đến ${PLAN_LIMITS[k]}.`);
+        return;
+      }
+      await repo.setPlanValue(env.DB, k, n);
+    }
+    const { plan, custom, defaults } = await getPlan(env);
+    await ctx.reply(planText(plan, custom, defaults, config.sendSlots), { parse_mode: "HTML", reply_markup: planKeyboard(plan) });
+  });
+
+  b.command("add", async (ctx) => {
+    const raw = ctx.match.trim();
+    if (!raw) {
+      await ctx.reply(
+        "Cách dùng: <code>/add take ownership #work</code>\n" +
+          "Gõ từ, cụm từ hoặc cả câu (tiếng Anh hoặc tiếng Việt). Thẻ <code>#...</code> là chủ đề (không bắt buộc).",
+        { parse_mode: "HTML" },
+      );
+      return;
+    }
+    await handleAdd(ctx, env, raw, weekLabel());
+  });
+
+  b.command("stats", (ctx) => ctx.reply("Tính năng này đang được xây dựng (giai đoạn 5)."));
+
+  // ---------------------------------------------------------------- nút bấm
+
+  b.callbackQuery(/^topic:(\d+)$/, async (ctx) => {
+    const topic = await repo.getTopic(env.DB, Number(ctx.match[1]));
+    if (!topic) return ctx.answerCallbackQuery("Không tìm thấy chủ đề");
+    const week = weekLabel();
+    await repo.setWeekTopic(env.DB, week, topic.id);
+    const topics = await repo.listTopics(env.DB);
+    await ctx.editMessageText(
+      `Chủ đề tuần ${week}: <b>${esc(topic.name_vi || topic.name)}</b>\n${esc(topic.description)}\n\nĐổi chủ đề:`,
+      { parse_mode: "HTML", reply_markup: topicKeyboard(topics, topic.id) },
+    );
+    await ctx.answerCallbackQuery(`Đã chọn: ${topic.name_vi || topic.name}`);
+  });
+
+  b.callbackQuery(/^rv:(v|e):(\d+):(rem|later)$/, async (ctx) => {
+    const type = TYPE_MAP[ctx.match[1] as ShortType];
+    const id = Number(ctx.match[2]);
+    const response = ctx.match[3] === "rem" ? "remembered" : "later";
+    const result = await repo.applyReviewResponse(env.DB, type, id, response);
+    const status =
+      result.status === "remembered"
+        ? "🎉 Đã thuộc — không nhắc lại nữa"
+        : response === "remembered"
+          ? `✅ Đã nhớ · ôn lại sau ${result.nextInDays} ngày`
+          : `🔁 Sẽ ôn lại sau ${result.nextInDays} ngày`;
+    await rerenderCard(ctx, env, ctx.match[1] as ShortType, id, status);
+    await ctx.answerCallbackQuery(status);
+  });
+
+  b.callbackQuery(/^fav:(v|e):(\d+)$/, async (ctx) => {
+    const short = ctx.match[1] as ShortType;
+    const id = Number(ctx.match[2]);
+    const fav = await repo.toggleFavorite(env.DB, TYPE_MAP[short], id);
+    // Giữ nguyên các nút khác, chỉ đổi nhãn nút yêu thích.
+    const old = ctx.callbackQuery.message?.reply_markup?.inline_keyboard ?? [];
+    const kb = new InlineKeyboard(
+      old.map((row) =>
+        row.map((btn) =>
+          "callback_data" in btn && btn.callback_data === `fav:${short}:${id}`
+            ? { ...btn, text: fav ? "★ Đã lưu" : "⭐ Lưu" }
+            : btn,
+        ),
+      ),
+    );
+    await ctx.editMessageReplyMarkup({ reply_markup: kb });
+    await ctx.answerCallbackQuery(fav ? "Đã lưu vào yêu thích" : "Đã bỏ khỏi yêu thích");
+  });
+
+  // Học thêm: bỏ qua quota ngày.
+  b.callbackQuery(/^more:(v|e|d|r)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    const chatId = ctx.chat!.id;
+    const opts = { trigger: "command" as const, force: true };
+    const kind = ctx.match[1];
+    // Nút trong tin "đã đủ quota" thì gỡ đi; nút trong menu /more thì giữ để bấm tiếp.
+    if (ctx.callbackQuery.message?.text?.startsWith("Hôm nay")) await ctx.editMessageReplyMarkup({ reply_markup: undefined });
+    if (kind === "v") await replyDeliver(ctx, await deliverVocab(env, ctx.api, chatId, { ...opts, mode: "new" }), "từ vựng");
+    else if (kind === "e") await replyDeliver(ctx, await deliverExpression(env, ctx.api, chatId, opts), "thành ngữ");
+    else if (kind === "d") await replyDeliver(ctx, await deliverDrill(env, ctx.api, chatId, opts), "câu dịch");
+    else {
+      const res = await deliverVocab(env, ctx.api, chatId, { ...opts, mode: "review" });
+      if (res.status === "empty") await ctx.reply("Không còn từ nào đến hạn ôn 👏");
+    }
+  });
+
+  // Chỉnh kế hoạch ngày bằng nút.
+  b.callbackQuery(/^plan:(vocab|expression|drill):([+=-])$|^plan:reset$/, async (ctx) => {
+    const { plan } = await getPlan(env);
+    if (ctx.match[0] === "plan:reset") await repo.resetPlan(env.DB);
+    else {
+      const k = ctx.match[1] as repo.PlanKey;
+      const delta = ctx.match[2] === "+" ? 1 : ctx.match[2] === "-" ? -1 : 0;
+      if (delta === 0) return ctx.answerCallbackQuery("Bấm ➖ / ➕ để chỉnh");
+      const n = Math.max(0, Math.min(PLAN_LIMITS[k], plan[k] + delta));
+      if (n === plan[k]) return ctx.answerCallbackQuery(`Giới hạn 0–${PLAN_LIMITS[k]}`);
+      await repo.setPlanValue(env.DB, k, n);
+    }
+    const now = await getPlan(env);
+    await ctx.editMessageText(planText(now.plan, now.custom, now.defaults, config.sendSlots), {
+      parse_mode: "HTML",
+      reply_markup: planKeyboard(now.plan),
+    });
+    await ctx.answerCallbackQuery("Đã lưu");
+  });
+
+  // Câu dịch: xem đáp án / bỏ qua.
+  b.callbackQuery(/^dr:(show|skip):(\d+)$/, async (ctx) => {
+    const drill = await repo.getDrill(env.DB, Number(ctx.match[2]));
+    const state = await repo.getState(env.DB, ctx.chat!.id);
+    if (state?.state === AWAITING_TRANSLATION && state.payload.drill_id === drill?.id) await repo.clearState(env.DB, ctx.chat!.id);
+    await ctx.editMessageReplyMarkup({ reply_markup: undefined });
+    if (!drill) return ctx.answerCallbackQuery("Không tìm thấy câu này");
+    if (ctx.match[1] === "show") {
+      await repo.applyReviewResponse(env.DB, "drill", drill.id, "later");
+      await ctx.reply(answerBlock(drill), { parse_mode: "HTML", reply_markup: new InlineKeyboard().text("📝 Câu khác", "more:d") });
+      await ctx.answerCallbackQuery();
+    } else {
+      await ctx.answerCallbackQuery("Đã bỏ qua");
+    }
+  });
+
+  b.callbackQuery(/^undo:(v|e):(\d+)$/, async (ctx) => {
+    const ok = await repo.deleteUserItem(env.DB, TYPE_MAP[ctx.match[1] as ShortType], Number(ctx.match[2]));
+    await ctx.editMessageReplyMarkup({ reply_markup: undefined });
+    await ctx.answerCallbackQuery(ok ? "Đã xóa" : "Không xóa được (mục không phải do bạn thêm)");
+    if (ok) await ctx.reply("🗑 Đã xóa mục vừa thêm.");
+  });
+
+  // ---------------------------------------------------------------- tin nhắn thường
+
+  b.on("message:text", async (ctx) => {
+    // Đang chờ bản dịch: tin nhắn này là bài làm.
+    const state = await repo.getState(env.DB, ctx.chat.id);
+    if (state?.state === AWAITING_TRANSLATION && typeof state.payload.drill_id === "number") {
+      await gradeAnswer(env, ctx.api, ctx.chat.id, state.payload.drill_id, ctx.message.text.trim());
+      return;
+    }
+    await ctx.reply("Gõ /help để xem các lệnh. Muốn lưu từ mới thì dùng <code>/add từ_cần_lưu</code>.", {
+      parse_mode: "HTML",
+    });
+  });
+
+  return bot;
+}
+
+const MORE_FOR: Record<string, { code: string; unit: string }> = {
+  "từ vựng": { code: "v", unit: "từ mới" },
+  "thành ngữ": { code: "e", unit: "thành ngữ" },
+  "câu dịch": { code: "d", unit: "câu dịch" },
+};
+
+async function replyDeliver(ctx: Context, result: DeliverResult, what: string): Promise<void> {
+  if (result.status === "quota_reached") {
+    const m = MORE_FOR[what] ?? { code: "v", unit: what };
+    await ctx.reply(`Hôm nay bạn đã học đủ ${result.quota} ${m.unit} theo kế hoạch 👏 Muốn học thêm không?`, {
+      reply_markup: new InlineKeyboard().text(`➕ Thêm 1 ${m.unit}`, `more:${m.code}`),
+    });
+  } else if (result.status === "empty") {
+    await ctx.reply(`Hết ${what} để gửi rồi. Thêm nội dung vào CSV hoặc dùng /add nhé.`);
+  }
+}
+
+/** Vẽ lại thẻ từ dữ liệu mới nhất, thêm dòng trạng thái, chỉ giữ nút yêu thích. */
+async function rerenderCard(ctx: Context, env: Env, short: ShortType, id: number, status: string): Promise<void> {
+  const review = await repo.getReview(env.DB, TYPE_MAP[short], id);
+  const fav = review?.is_favorite === 1;
+  let body: string | null = null;
+  if (short === "v") {
+    const v = await repo.getVocab(env.DB, id);
+    if (v) body = vocabCard(v, { topicName: v.topic_id ? (await repo.getTopic(env.DB, v.topic_id))?.name : undefined });
+  } else {
+    const e = await repo.getExpression(env.DB, id);
+    if (e) body = expressionCard(e);
+  }
+  if (!body) return;
+  await ctx.editMessageText(`${body}\n\n<b>${esc(status)}</b>`, {
+    parse_mode: "HTML",
+    reply_markup: favOnlyKeyboard(short, id, fav),
+  });
+}
+
+/** Tách thẻ #chủ_đề và khớp với key / tên chủ đề. */
+function matchTopic(tags: string[], topics: repo.Topic[]): repo.Topic | undefined {
+  for (const tag of tags) {
+    const t = tag.toLowerCase();
+    const hit = topics.find(
+      (tp) =>
+        tp.key.toLowerCase().startsWith(t) ||
+        tp.key.toLowerCase().includes(t) ||
+        tp.name.toLowerCase().replace(/[^a-z]/g, "").includes(t.replace(/[^a-z]/g, "")) ||
+        tp.name_vi.toLowerCase().includes(t),
+    );
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+async function handleAdd(ctx: Context, env: Env, raw: string, week: string): Promise<void> {
+  const tags = [...raw.matchAll(/#([\p{L}\p{N}_-]+)/gu)].map((m) => m[1]);
+  const text = raw.replace(/#[\p{L}\p{N}_-]+/gu, "").replace(/\s+/g, " ").trim();
+  if (!text) {
+    await ctx.reply("Bạn chưa nhập từ cần lưu.");
+    return;
+  }
+
+  // Đã có trong kho? (so khớp trước khi tốn lượt gọi Claude)
+  const existing = (await repo.findVocabByKey(env.DB, text)) ?? null;
+  const existingExpr = existing ? null : await repo.findExpressionByKey(env.DB, text);
+  if (existing || existingExpr) {
+    await showExisting(ctx, env, existing, existingExpr);
+    return;
+  }
+
+  await ctx.replyWithChatAction("typing");
+  const topics = await repo.listTopics(env.DB);
+  const tagged = matchTopic(tags, topics);
+  const info = await analyzeAddition(env, text, topics.map((t) => t.key), "");
+  const topic = tagged ?? topics.find((t) => t.key === info.topic_key) ?? (await repo.getWeekTopic(env.DB, week))?.topic;
+
+  if (info.kind === "vocab") {
+    const dup = await repo.findVocabByKey(env.DB, info.text);
+    if (dup) return showExisting(ctx, env, dup, null);
+    const id = await repo.insertUserVocab(env.DB, {
+      topic_id: topic?.id ?? null,
+      word: info.text,
+      ipa: info.ipa,
+      pos: info.pos,
+      meaning_vi: info.meaning_vi,
+      usage_note: info.usage_note,
+      example_en: info.example_en,
+      example_vi: info.example_vi,
+      category: "User",
+    });
+    const v = (await repo.getVocab(env.DB, id))!;
+    await ctx.reply(`➕ Đã thêm vào kho từ vựng:\n\n${vocabCard(v, { topicName: topic?.name })}`, {
+      parse_mode: "HTML",
+      reply_markup: new InlineKeyboard().text("↩️ Hoàn tác", `undo:v:${id}`),
+    });
+  } else {
+    const dup = await repo.findExpressionByKey(env.DB, info.text);
+    if (dup) return showExisting(ctx, env, null, dup);
+    const id = await repo.insertUserExpression(env.DB, {
+      topic_id: topic?.id ?? null,
+      phrase: info.text,
+      kind: info.expression_kind,
+      tone: info.tone,
+      meaning_vi: info.meaning_vi,
+      usage_note: info.usage_note,
+      example_en: info.example_en,
+      example_vi: info.example_vi,
+    });
+    // Mục tự thêm luôn được đánh dấu yêu thích.
+    await repo.toggleFavorite(env.DB, "expression", id);
+    const e = (await repo.getExpression(env.DB, id))!;
+    await ctx.reply(`➕ Đã thêm vào kho thành ngữ:\n\n${expressionCard(e, { topicName: topic?.name })}`, {
+      parse_mode: "HTML",
+      reply_markup: new InlineKeyboard().text("↩️ Hoàn tác", `undo:e:${id}`),
+    });
+  }
+}
+
+async function showExisting(ctx: Context, env: Env, v: repo.Vocab | null, e: repo.Expression | null): Promise<void> {
+  if (v) {
+    const review = await repo.getReview(env.DB, "vocab", v.id);
+    await ctx.reply(`Từ này đã có trong kho:\n\n${vocabCard(v)}`, {
+      parse_mode: "HTML",
+      reply_markup: vocabKeyboard(v.id, review?.is_favorite === 1),
+    });
+  } else if (e) {
+    const review = await repo.getReview(env.DB, "expression", e.id);
+    await ctx.reply(`Mục này đã có trong kho:\n\n${expressionCard(e)}`, {
+      parse_mode: "HTML",
+      reply_markup: expressionKeyboard(e.id, review?.is_favorite === 1),
+    });
+  }
+}

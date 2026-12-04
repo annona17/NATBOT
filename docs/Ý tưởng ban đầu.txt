@@ -1,0 +1,37 @@
+Làm bot cá nhân tập trung đúng 3 luồng này rất gọn và bám sát nhịp sinh hoạt thật. Với mục tiêu từng nâng điểm TOEIC (từ mốc 520 lên trên 550) lẫn ứng dụng tiếng Anh trong công việc kỹ thuật/phần mềm, thiết kế kho dữ liệu và luồng gửi tin nhắn theo từng từ đơn lẻ (thay vì dồn cả 3–5 từ vào một tin nhắn dài) sẽ giúp bạn xử lý nhanh từng nhịp trong ngày.
+
+1. Thiết kế tổng quan các chức năng & luồng tương tác
+Nhóm chức năng cốt lõi
+Quản lý chủ đề tuần (Weekly Topic): Chọn hoặc đổi chủ đề cho tuần hiện tại (ví dụ: Workplace & Tech, Meetings & Communication, Everyday & Travel, Idioms & Expressions). Bot ưu tiên lấy từ vựng và câu/thành ngữ đúng chủ đề này.
+
+Đẩy từ vựng từng nhịp (3–5 từ/ngày): Mỗi lần gửi chỉ 1 từ gồm: từ vựng, phiên âm, loại từ, nghĩa ngắn gọn, lưu ý cách dùng (collocation/cảnh huống), 1 câu ví dụ kèm dịch nghĩa, và nút bấm [Đã nhớ / Ôn lại sau] hoặc [Đặt câu thử]. Chia đều 3–5 lần gửi trong ngày để tránh đọc dồn.
+
+Học thành ngữ & câu tiếng Anh thú vị: Gửi 1–2 mục/ngày (có thể lồng xen kẽ giữa các lượt từ vựng). Mỗi mục gồm thành ngữ/câu diễn đạt tự nhiên, sắc thái dùng (trang trọng, giao tiếp hằng ngày, công sở), ví dụ ngắn và nút lưu vào danh sách yêu thích.
+
+Luyện phản xạ dịch Việt → Anh: Bot gửi 1 câu tiếng Việt ngắn (ưu tiên sát ngữ cảnh đi làm, trao đổi công việc hoặc tình huống đời sống). Bạn nhắn lại bản dịch tiếng Anh; bot đối chiếu với đáp án mẫu, chỉ ra điểm tự nhiên/chưa sát (ví dụ thì, giới từ, collocation) và gợi ý cách nói gọn hơn.
+
+Tra cứu & thêm nhanh vào kho cá nhân: Gõ lệnh hoặc nhắn trực tiếp một từ/cụm từ kèm tag chủ đề để bổ sung vào bộ dữ liệu riêng khi gặp từ hay lúc đọc tài liệu hay làm việc.
+
+Cấu trúc lệnh & nút bấm gợi ý
+/topic — Chọn hoặc xem chủ đề của tuần này.
+
+/vocab — Nhận ngay 1 từ vựng tiếp theo theo chủ đề tuần (nếu đã đủ quota hôm nay thì hỏi có muốn học thêm không).
+
+/idiom — Nhận 1 thành ngữ hoặc câu tiếng Anh thú vị.
+
+/translate — Bắt đầu 1 lượt kiểm tra phản xạ dịch Việt → Anh.
+
+/add <từ hoặc câu> — Thêm nhanh mục mới vào kho cá nhân.
+
+/stats — Xem nhanh số từ đã học trong tuần, số câu dịch đã làm và các mục cần ôn lại.
+
+2. Gợi ý cơ sở dữ liệu (Kho từ vựng, thành ngữ & câu dịch)
+Với bot cá nhân, bạn có thể bắt đầu bằng SQLite (đơn giản, chạy cục bộ/VPS nhẹ) hoặc PostgreSQL (nếu muốn đồng bộ/mở rộng sau này), chia thành 4 bảng chính:
+
+weekly_topics: id, topic_name, week_label, is_active (đánh dấu chủ đề đang áp dụng cho tuần).
+
+vocabulary: id, topic_id, word, ipa, pos (part of speech), meaning_vi, usage_note, example_en, example_vi, last_sent_at, review_stage.
+
+expressions: id, topic_id, phrase, category (idiom | interesting_sentence), tone (work | casual | general), meaning_vi, example_en, example_vi, is_saved.
+
+translation_drills: id, topic_id, source_vi, sample_en, alt_en, key_hint, user_attempt, practiced_at.

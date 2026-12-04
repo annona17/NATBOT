@@ -1,0 +1,39 @@
+{
+  "name": "nabot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Bot Telegram cá nhân học tiếng Anh (Cloudflare Workers + D1)",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "db:migrate:local": "wrangler d1 migrations apply nabot --local",
+    "db:migrate:remote": "wrangler d1 migrations apply nabot --remote",
+    "sync:local": "tsx scripts/sync-content.ts --local",
+    "sync:remote": "tsx scripts/sync-content.ts --remote",
+    "sync:sql": "tsx scripts/sync-content.ts --sql-only",
+    "info:local": "wrangler d1 execute nabot --local --file scripts/info.sql",
+    "info:remote": "wrangler d1 execute nabot --remote --file scripts/info.sql",
+    "webhook": "tsx scripts/set-webhook.ts",
+    "test": "tsx tests/bot.test.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.17.0",
+    "grammy": "^1.48.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261202.1",
+    "@types/node": "^26.6.11",
+    "csv-parse": "^7.0.3",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.171.0",
+    "yaml": "^2.9.1"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261201.1": true
+  }
+}

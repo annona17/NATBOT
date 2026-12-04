@@ -1,0 +1,422 @@
+/**
+ * Chạy thử bot không cần Cloudflare/Telegram/Claude:
+ * - D1 giả lập bằng node:sqlite (cùng engine SQLite với D1)
+ * - Telegram giả lập bằng cách chặn mọi lệnh gọi API của grammY
+ *
+ *   npm run sync:sql && npm test
+ */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import type { Update } from "grammy/types";
+import { Api } from "grammy";
+import { type BotInfo, createBot } from "../src/bot";
+import { daySequence, runScheduled, targetUpTo } from "../src/scheduler";
+import type { Env } from "../src/env";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+// ------------------------------------------------------------------ D1 giả lập
+
+class Stmt {
+  constructor(
+    private db: DatabaseSync,
+    private sql: string,
+    private params: SQLInputValue[] = [],
+  ) {}
+  bind(...params: unknown[]): Stmt {
+    return new Stmt(this.db, this.sql, params.map((p) => (p === undefined ? null : (p as SQLInputValue))));
+  }
+  async first<T>(): Promise<T | null> {
+    return ((this.db.prepare(this.sql).get(...this.params) as T) ?? null) as T | null;
+  }
+  async all<T>(): Promise<{ results: T[] }> {
+    return { results: this.db.prepare(this.sql).all(...this.params) as T[] };
+  }
+  async run() {
+    const r = this.db.prepare(this.sql).run(...this.params);
+    return { meta: { last_row_id: Number(r.lastInsertRowid), changes: Number(r.changes) } };
+  }
+}
+
+function fakeD1(db: DatabaseSync): D1Database {
+  return {
+    prepare: (sql: string) => new Stmt(db, sql),
+    batch: async (stmts: Stmt[]) => {
+      db.exec("BEGIN");
+      try {
+        const out = [];
+        for (const s of stmts) out.push(await s.run());
+        db.exec("COMMIT");
+        return out;
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    },
+  } as unknown as D1Database;
+}
+
+// ------------------------------------------------------------------ chuẩn bị
+
+const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(readFileSync(join(ROOT, "migrations", "0001_init.sql"), "utf8"));
+sqlite.exec(readFileSync(join(ROOT, "data", "build", "sync.sql"), "utf8"));
+
+const OWNER = 111;
+const env: Env = {
+  DB: fakeD1(sqlite),
+  TIMEZONE: "Asia/Ho_Chi_Minh",
+  SEND_SLOTS: "08:00,11:30,14:00,17:30,21:00",
+  DAILY_VOCAB_QUOTA: "3",
+  DAILY_EXPRESSION_QUOTA: "2",
+  DAILY_DRILL_QUOTA: "1",
+  ANTHROPIC_MODEL: "claude-haiku-5-5",
+  TELEGRAM_BOT_TOKEN: "123:TEST",
+  OWNER_TELEGRAM_ID: String(OWNER),
+  WEBHOOK_SECRET: "s",
+  ANTHROPIC_API_KEY: "", // không gọi Claude thật
+};
+
+interface Call {
+  method: string;
+  payload: Record<string, any>;
+}
+const calls: Call[] = [];
+let nextMsgId = 1000;
+
+const botInfo = {
+  id: 1,
+  is_bot: true,
+  first_name: "NABOT",
+  username: "nabot_test_bot",
+  can_join_groups: false,
+  can_read_all_group_messages: false,
+  supports_inline_queries: false,
+  can_connect_to_business: false,
+  has_main_web_app: false,
+} as BotInfo;
+
+/** Đặt chuỗi này thì lần editMessageText kế tiếp bị Telegram giả từ chối với mô tả đó. */
+let failNextEdit: string | null = null;
+
+function fakeTelegram(api: Api) {
+  api.config.use(async (_prev, method, payload) => {
+    calls.push({ method, payload: payload as Record<string, any> });
+    if (method === "editMessageText" && failNextEdit) {
+      const description = failNextEdit;
+      failNextEdit = null;
+      return { ok: false, error_code: 400, description } as any;
+    }
+    const result = method === "sendMessage" ? { message_id: nextMsgId++, date: 0, chat: { id: OWNER, type: "private" } } : true;
+    return { ok: true, result } as any;
+  });
+}
+
+let updateId = 1;
+async function send(update: Partial<Update>): Promise<Call[]> {
+  const bot = await createBot(env, botInfo);
+  fakeTelegram(bot.api);
+  const start = calls.length;
+  await bot.handleUpdate({ update_id: updateId++, ...update } as Update);
+  return calls.slice(start);
+}
+
+const chat = { id: OWNER, type: "private" as const, first_name: "Me" };
+const me = { id: OWNER, is_bot: false, first_name: "Me" };
+
+function command(text: string, from = me) {
+  const cmd = text.split(" ")[0];
+  return send({
+    message: {
+      message_id: nextMsgId++,
+      date: 0,
+      chat,
+      from,
+      text,
+      entities: text.startsWith("/") ? [{ type: "bot_command", offset: 0, length: cmd.length }] : [],
+    } as any,
+  });
+}
+
+function press(data: string, keyboard: any = undefined) {
+  return send({
+    callback_query: {
+      id: String(updateId),
+      from: me,
+      chat_instance: "x",
+      data,
+      message: { message_id: 1, date: 0, chat, text: "card", reply_markup: keyboard },
+    } as any,
+  });
+}
+
+const textOf = (cs: Call[]) => cs.filter((c) => c.payload.text).map((c) => c.payload.text as string).join("\n---\n");
+const buttons = (c: Call) =>
+  ((c.payload.reply_markup?.inline_keyboard ?? []) as any[][]).flat().map((b) => b.callback_data as string);
+const q = <T>(sql: string, ...p: SQLInputValue[]) => sqlite.prepare(sql).get(...p) as T;
+
+let passed = 0;
+async function test(name: string, fn: () => Promise<void>) {
+  try {
+    await fn();
+    passed++;
+    console.log(`✔ ${name}`);
+  } catch (err) {
+    console.error(`✘ ${name}`);
+    throw err;
+  }
+}
+
+// ------------------------------------------------------------------ kịch bản
+
+await test("/start trả về hướng dẫn", async () => {
+  const out = await command("/start");
+  assert.match(textOf(out), /NABOT/);
+});
+
+await test("người lạ bị bỏ qua", async () => {
+  const out = await command("/vocab", { id: 999, is_bot: false, first_name: "X" });
+  assert.equal(out.length, 0);
+});
+
+await test("/topic hiện 4 chủ đề, bấm chọn thì lưu cho tuần này", async () => {
+  const out = await command("/topic");
+  const msg = out.find((c) => c.method === "sendMessage")!;
+  assert.equal(buttons(msg).length, 4);
+  assert.match(msg.payload.text, /mặc định, chưa chọn/);
+  const wp = q<{ id: number }>("SELECT id FROM topics WHERE key = 'workplace_tech'");
+  const after = await press(`topic:${wp.id}`);
+  assert.ok(after.some((c) => c.method === "editMessageText" && /Công sở/.test(c.payload.text)));
+  assert.equal(q<{ n: number }>("SELECT COUNT(*) AS n FROM topic_weeks").n, 1);
+});
+
+await test("bấm lại chủ đề đang chọn: không báo lỗi, chỉ tắt vòng xoay của nút", async () => {
+  const wp = q<{ id: number }>("SELECT id FROM topics WHERE key = 'workplace_tech'");
+  failNextEdit = "Bad Request: message is not modified: specified new message content and reply markup are exactly the same";
+  const out = await press(`topic:${wp.id}`);
+  assert.equal(failNextEdit, null, "Telegram giả đã từ chối lần sửa tin");
+  assert.ok(!out.some((c) => c.method === "sendMessage"), "không gửi tin ⚠️ lỗi");
+  assert.ok(out.some((c) => c.method === "answerCallbackQuery"));
+});
+
+const sentVocabIds: number[] = [];
+await test("/vocab gửi từng từ đúng chủ đề tuần, đủ 3 từ (mặc định) thì hỏi học thêm", async () => {
+  for (let i = 0; i < 3; i++) {
+    const out = await command("/vocab");
+    const msg = out.find((c) => c.method === "sendMessage")!;
+    assert.match(msg.payload.text, /📘/);
+    assert.match(msg.payload.text, /#Workplace_Tech/);
+    const btn = buttons(msg);
+    assert.ok(btn.some((b) => /^rv:v:\d+:rem$/.test(b)));
+    sentVocabIds.push(Number(btn[0].split(":")[2]));
+  }
+  assert.equal(new Set(sentVocabIds).size, 3, "không gửi trùng từ");
+  const out = await command("/vocab");
+  assert.match(textOf(out), /đã học đủ 3 từ mới/);
+  assert.deepEqual(buttons(out.find((c) => c.method === "sendMessage")!), ["more:v"]);
+  const more = await press("more:v");
+  const extra = more.find((c) => c.method === "sendMessage" && /📘/.test(c.payload.text))!;
+  sentVocabIds.push(Number(buttons(extra)[0].split(":")[2]));
+  assert.equal(q<{ n: number }>("SELECT COUNT(*) AS n FROM send_log WHERE item_type='vocab'").n, 4);
+});
+
+await test("bấm Đã nhớ: lên mốc 1, ôn lại sau 3 ngày; Ôn lại sau: về mốc 0", async () => {
+  const [a, b] = sentVocabIds;
+  const out = await press(`rv:v:${a}:rem`);
+  const edit = out.find((c) => c.method === "editMessageText")!;
+  assert.match(edit.payload.text, /ôn lại sau 3 ngày/);
+  assert.deepEqual(buttons(edit), [`fav:v:${a}`]);
+  assert.equal(q<{ stage: number }>("SELECT stage FROM review_items WHERE item_type='vocab' AND item_id=?", a).stage, 1);
+  await press(`rv:v:${b}:later`);
+  const rb = q<{ stage: number; times_forgot: number }>(
+    "SELECT stage, times_forgot FROM review_items WHERE item_type='vocab' AND item_id=?",
+    b,
+  );
+  assert.equal(rb.stage, 0);
+  assert.equal(rb.times_forgot, 1);
+  const log = q<{ response: string }>("SELECT response FROM send_log WHERE item_id=? AND item_type='vocab'", b);
+  assert.equal(log.response, "later");
+});
+
+await test("bấm Đã nhớ đủ 5 lần thì coi là đã thuộc", async () => {
+  const a = sentVocabIds[0];
+  for (let i = 0; i < 4; i++) await press(`rv:v:${a}:rem`);
+  const r = q<{ status: string; next_review_at: string | null }>(
+    "SELECT status, next_review_at FROM review_items WHERE item_type='vocab' AND item_id=?",
+    a,
+  );
+  assert.equal(r.status, "remembered");
+  assert.equal(r.next_review_at, null);
+});
+
+await test("yêu thích bật/tắt và đổi nhãn nút", async () => {
+  const id = sentVocabIds[2];
+  const kb = { inline_keyboard: [[{ text: "⭐ Lưu", callback_data: `fav:v:${id}` }]] };
+  const on = await press(`fav:v:${id}`, kb);
+  assert.equal(on.find((c) => c.method === "editMessageReplyMarkup")!.payload.reply_markup.inline_keyboard[0][0].text, "★ Đã lưu");
+  await press(`fav:v:${id}`, kb);
+  assert.equal(q<{ f: number }>("SELECT is_favorite AS f FROM review_items WHERE item_type='vocab' AND item_id=?", id).f, 0);
+});
+
+await test("từ đến hạn ôn được gửi trước, không tính vào quota", async () => {
+  const id = sentVocabIds[1];
+  sqlite.prepare("UPDATE review_items SET next_review_at = '2000-01-01T00:00:00Z' WHERE item_type='vocab' AND item_id=?").run(id);
+  const out = await command("/vocab");
+  const msg = out.find((c) => c.method === "sendMessage")!;
+  assert.match(msg.payload.text, /Ôn tập/);
+  assert.equal(Number(buttons(msg)[0].split(":")[2]), id);
+  const next = q<{ next_review_at: string }>("SELECT next_review_at FROM review_items WHERE item_type='vocab' AND item_id=?", id);
+  assert.ok(next.next_review_at > "2026-01-01", "đã lùi lịch ôn sau khi gửi");
+});
+
+await test("/idiom gửi thành ngữ (chủ đề không có thì lấy chủ đề khác)", async () => {
+  const out = await command("/idiom");
+  const msg = out.find((c) => c.method === "sendMessage")!;
+  assert.match(msg.payload.text, /💬|🗣/);
+  assert.ok(buttons(msg)[0].startsWith("fav:e:"));
+});
+
+await test("/add từ đã có thì không gọi Claude", async () => {
+  const out = await command("/add Deploy");
+  assert.match(textOf(out), /đã có trong kho/);
+});
+
+await test("/add từ mới khi chưa có API key thì báo lỗi rõ ràng", async () => {
+  const out = await command("/add take ownership #work");
+  assert.match(textOf(out), /ANTHROPIC_API_KEY/);
+});
+
+await test("/add không có nội dung thì hiện hướng dẫn", async () => {
+  assert.match(textOf(await command("/add")), /Cách dùng/);
+});
+
+await test("Hoàn tác không xóa được mục từ CSV", async () => {
+  const out = await press(`undo:v:${sentVocabIds[3]}`);
+  assert.ok(out.some((c) => c.method === "answerCallbackQuery" && /Không xóa được/.test(c.payload.text)));
+  assert.equal(q<{ n: number }>("SELECT COUNT(*) AS n FROM vocabulary WHERE id=?", sentVocabIds[3]).n, 1);
+});
+
+
+await test("/idiom: đủ 2 thành ngữ/ngày thì hỏi học thêm", async () => {
+  await command("/idiom"); // lần 2 (lần 1 ở kịch bản trước)
+  const out = await command("/idiom");
+  assert.match(textOf(out), /đủ 2 thành ngữ/);
+  assert.deepEqual(buttons(out.find((c) => c.method === "sendMessage")!), ["more:e"]);
+});
+
+await test("/settings hiện mặc định 3-2-1, chỉnh bằng nút và bằng lệnh, reset về mặc định", async () => {
+  const out = await command("/settings");
+  const msg = out.find((c) => c.method === "sendMessage")!;
+  assert.match(msg.payload.text, /Từ vựng: <b>3<\/b> <i>\(mặc định\)/);
+  assert.match(msg.payload.text, /Thành ngữ: <b>2<\/b>/);
+  assert.match(msg.payload.text, /Câu dịch: <b>1<\/b>/);
+  const plus = await press("plan:vocab:+");
+  assert.match(plus.find((c) => c.method === "editMessageText")!.payload.text, /Từ vựng: <b>4<\/b> <i>\(tự đặt, mặc định 3\)/);
+  await command("/settings drill 2");
+  assert.equal(q<{ value: string }>("SELECT value FROM settings WHERE key='plan.drill'").value, "2");
+  assert.match(textOf(await command("/settings drill 99")), /từ 0 đến 10/);
+  await press("plan:expression:-");
+  await press("plan:expression:-");
+  const floor = await press("plan:expression:-");
+  assert.ok(floor.some((c) => c.method === "answerCallbackQuery" && /Giới hạn/.test(c.payload.text)), "không xuống dưới 0");
+  await command("/settings reset");
+  assert.equal(q<{ n: number }>("SELECT COUNT(*) AS n FROM settings").n, 0);
+});
+
+await test("/translate gửi câu dịch, tin nhắn tiếp theo là bài làm (chưa có API key thì vẫn hiện đáp án)", async () => {
+  const out = await command("/translate");
+  const msg = out.find((c) => c.method === "sendMessage")!;
+  assert.match(msg.payload.text, /Dịch sang tiếng Anh/);
+  assert.ok(buttons(msg).some((b) => b.startsWith("dr:show:")));
+  const drillId = Number(buttons(msg)[0].split(":")[2]);
+  assert.ok(q<{ level: number }>("SELECT level FROM translation_drills WHERE id=?", drillId).level >= 2, "ưu tiên câu mức 2–3");
+  const reply = await command("I am looking into the root cause.");
+  const graded = reply.find((c) => c.method === "sendMessage")!;
+  assert.match(graded.payload.text, /Chưa chấm được/);
+  assert.match(graded.payload.text, /Đáp án mẫu/);
+  assert.equal(q<{ n: number }>("SELECT COUNT(*) AS n FROM attempts WHERE item_id=?", drillId).n, 1);
+  assert.equal(q<{ n: number }>("SELECT COUNT(*) AS n FROM conversation_state").n, 0, "đã thoát chế độ chờ");
+  // Tin nhắn sau đó không còn bị coi là bài làm.
+  assert.match(textOf(await command("hello")), /\/help/);
+});
+
+await test("/translate đủ 1 câu/ngày thì hỏi học thêm; Xem đáp án thoát chế độ chờ", async () => {
+  const out = await command("/translate");
+  assert.match(textOf(out), /đủ 1 câu dịch/);
+  const more = await press("more:d");
+  const id = Number(buttons(more.find((c) => c.method === "sendMessage")!)[0].split(":")[2]);
+  assert.equal(q<{ n: number }>("SELECT COUNT(*) AS n FROM conversation_state").n, 1);
+  const shown = await press(`dr:show:${id}`);
+  assert.ok(shown.some((c) => c.method === "sendMessage" && /Đáp án mẫu/.test(c.payload.text)));
+  assert.equal(q<{ n: number }>("SELECT COUNT(*) AS n FROM conversation_state").n, 0);
+});
+
+await test("/more hiện menu học thêm, có nút ôn khi có từ đến hạn", async () => {
+  sqlite.prepare("UPDATE review_items SET next_review_at = '2000-01-01T00:00:00Z', status='learning' WHERE item_type='vocab' AND item_id=?").run(sentVocabIds[2]);
+  const out = await command("/more");
+  const b = buttons(out.find((c) => c.method === "sendMessage")!);
+  assert.deepEqual(b, ["more:v", "more:e", "more:d", "more:r"]);
+  const rv = await press("more:r");
+  assert.ok(rv.some((c) => c.method === "sendMessage" && /Ôn tập/.test(c.payload.text)));
+});
+
+await test("chia kế hoạch 3-2-1 vào 5 khung: xen kẽ từ/thành ngữ, câu dịch cuối ngày", async () => {
+  const plan = { vocab: 3, expression: 2, drill: 1 };
+  assert.deepEqual(daySequence(plan), ["vocab", "expression", "vocab", "expression", "vocab", "drill"]);
+  const per = [0, 1, 2, 3, 4].map((i) => targetUpTo(plan, 5, i));
+  assert.deepEqual(per[4], { vocab: 3, expression: 2, drill: 1 });
+  assert.equal(per[3].drill, 0, "câu dịch chỉ ở khung cuối");
+});
+
+await test("cron cả ngày: gửi đúng 3-2-1, chạy lại cùng khung không gửi trùng, lỡ khung thì khung sau bù", async () => {
+  const api = new Api(env.TELEGRAM_BOT_TOKEN);
+  fakeTelegram(api);
+  // Ngày giả định 2026-12-20 (giờ VN = UTC+7). Bỏ khung 11:30 để thử gửi bù.
+  const utc = ["01:00", "07:00", "10:30", "14:00"]; // 08:00, 14:00, 17:30, 21:00 giờ VN
+  const date = "2026-12-20";
+  const results = [];
+  for (const t of utc) results.push(await runScheduled(env, new Date(`${date}T${t}:00Z`), api));
+  const again = await runScheduled(env, new Date(`${date}T14:05:00Z`), api);
+  assert.equal(again.skipped, "already_ran");
+  const none = await runScheduled(env, new Date(`${date}T02:00:00Z`), api); // 09:00 VN
+  assert.equal(none.skipped, "no_slot");
+  const count = (type: string) =>
+    q<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM send_log WHERE local_date=? AND item_type=? AND trigger='schedule' AND is_review=0",
+      date,
+      type,
+    ).n;
+  assert.equal(count("vocab"), 3);
+  assert.equal(count("expression"), 2);
+  assert.equal(count("drill"), 1);
+  assert.deepEqual(results[1].sent.filter((s) => s !== "review"), ["vocab", "expression"], "khung 14:00 gửi bù phần của 11:30");
+  assert.ok(results[3].sent.includes("drill"), "câu dịch ở khung 21:00");
+});
+
+await test("cron dùng kế hoạch tự đặt", async () => {
+  const api = new Api(env.TELEGRAM_BOT_TOKEN);
+  fakeTelegram(api);
+  await command("/settings vocab 5");
+  await command("/settings drill 0");
+  const date = "2026-12-21";
+  for (const t of ["01:00", "04:30", "07:00", "10:30", "14:00"]) await runScheduled(env, new Date(`${date}T${t}:00Z`), api);
+  const n = (type: string) =>
+    q<{ n: number }>("SELECT COUNT(*) AS n FROM send_log WHERE local_date=? AND item_type=? AND is_review=0", date, type).n;
+  assert.equal(n("vocab"), 5);
+  assert.equal(n("expression"), 2);
+  assert.equal(n("drill"), 0);
+  await command("/settings reset");
+});
+
+await test("thẻ HTML không có thẻ lạ (Telegram chỉ nhận b/i/code)", async () => {
+  const html = calls.filter((c) => c.payload.parse_mode === "HTML").map((c) => c.payload.text as string);
+  for (const t of html) {
+    const tags = [...t.matchAll(/<\/?([a-z]+)[^>]*>/g)].map((m) => m[1]);
+    for (const tag of tags) assert.ok(["b", "i", "s", "code", "tg"].includes(tag), `thẻ lạ <${tag}> trong: ${t.slice(0, 80)}`);
+  }
+});
+
+console.log(`\n${passed} kịch bản đạt.`);

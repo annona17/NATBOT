@@ -1,0 +1,22 @@
+# Danh sách chủ đề tuần. "key" dùng trong cột topic của các file CSV — đừng đổi key
+# sau khi đã dùng (đổi name/description thoải mái).
+topics:
+  - key: workplace_tech
+    name: Workplace & Tech
+    name_vi: Công sở & Công nghệ
+    description: Từ vựng văn phòng, phần mềm, dự án, tuyển dụng, tài chính doanh nghiệp.
+
+  - key: meetings_communication
+    name: Meetings & Communication
+    name_vi: Họp hành & Giao tiếp
+    description: Họp, email, thuyết trình, phỏng vấn, trao đổi với đồng nghiệp/khách hàng.
+
+  - key: everyday_travel
+    name: Everyday & Travel
+    name_vi: Đời sống & Du lịch
+    description: Mua sắm, ăn uống, khách sạn, đi lại, sức khỏe, giải trí.
+
+  - key: idioms_expressions
+    name: Idioms & Expressions
+    name_vi: Thành ngữ & Cách nói tự nhiên
+    description: Tuần tập trung vào thành ngữ và các câu nói tự nhiên của người bản xứ.

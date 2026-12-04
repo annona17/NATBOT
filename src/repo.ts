@@ -1,0 +1,511 @@
+/** Truy cập D1. Mọi thời gian dạng ISO UTC không có mili giây, vd '2026-12-04T08:00:00Z'. */
+
+export type ItemType = "vocab" | "expression" | "drill";
+
+export interface Topic {
+  id: number;
+  key: string;
+  name: string;
+  name_vi: string;
+  description: string;
+}
+
+export interface Vocab {
+  id: number;
+  topic_id: number | null;
+  word: string;
+  ipa: string;
+  pos: string;
+  meaning_vi: string;
+  usage_note: string;
+  example_en: string;
+  example_vi: string;
+  category: string;
+  source: string;
+}
+
+export interface Expression {
+  id: number;
+  topic_id: number | null;
+  phrase: string;
+  kind: string;
+  tone: string;
+  meaning_vi: string;
+  usage_note: string;
+  example_en: string;
+  example_vi: string;
+  source: string;
+}
+
+export interface ReviewItem {
+  id: number;
+  item_type: ItemType;
+  item_id: number;
+  status: "new" | "learning" | "remembered";
+  stage: number;
+  next_review_at: string | null;
+  times_sent: number;
+  is_favorite: number;
+}
+
+/** Khoảng cách ôn (ngày) theo mốc. Vượt mốc cuối = đã thuộc. */
+export const REVIEW_INTERVALS_DAYS = [1, 3, 7, 14, 30];
+
+export function isoNow(d: Date = new Date()): string {
+  return d.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+export function addDays(d: Date, days: number): Date {
+  return new Date(d.getTime() + days * 86_400_000);
+}
+
+export function normalizeKey(text: string): string {
+  return text.replace(/\s+/g, " ").trim().toLowerCase().slice(0, 255);
+}
+
+// ------------------------------------------------------------------ chủ đề
+
+export async function listTopics(db: D1Database): Promise<Topic[]> {
+  const { results } = await db
+    .prepare("SELECT id, key, name, name_vi, description FROM topics WHERE is_active = 1 ORDER BY sort_order")
+    .all<Topic>();
+  return results;
+}
+
+/** Chủ đề của tuần: đã chọn cho tuần này -> chủ đề chọn gần nhất -> chủ đề đầu tiên. */
+export async function getWeekTopic(db: D1Database, weekLabel: string): Promise<{ topic: Topic; chosen: boolean } | null> {
+  const chosen = await db
+    .prepare(
+      `SELECT t.id, t.key, t.name, t.name_vi, t.description FROM topic_weeks w
+       JOIN topics t ON t.id = w.topic_id WHERE w.week_label = ? AND t.is_active = 1`,
+    )
+    .bind(weekLabel)
+    .first<Topic>();
+  if (chosen) return { topic: chosen, chosen: true };
+  const last = await db
+    .prepare(
+      `SELECT t.id, t.key, t.name, t.name_vi, t.description FROM topic_weeks w
+       JOIN topics t ON t.id = w.topic_id WHERE t.is_active = 1 ORDER BY w.week_label DESC LIMIT 1`,
+    )
+    .first<Topic>();
+  if (last) return { topic: last, chosen: false };
+  const first = await db
+    .prepare("SELECT id, key, name, name_vi, description FROM topics WHERE is_active = 1 ORDER BY sort_order LIMIT 1")
+    .first<Topic>();
+  return first ? { topic: first, chosen: false } : null;
+}
+
+export async function setWeekTopic(db: D1Database, weekLabel: string, topicId: number): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO topic_weeks (week_label, topic_id) VALUES (?, ?)
+       ON CONFLICT(week_label) DO UPDATE SET topic_id = excluded.topic_id,
+         chosen_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')`,
+    )
+    .bind(weekLabel, topicId)
+    .run();
+}
+
+export async function getTopic(db: D1Database, id: number): Promise<Topic | null> {
+  return db.prepare("SELECT id, key, name, name_vi, description FROM topics WHERE id = ?").bind(id).first<Topic>();
+}
+
+// ------------------------------------------------------------------ chọn mục để gửi
+
+const VOCAB_COLS = "v.id, v.topic_id, v.word, v.ipa, v.pos, v.meaning_vi, v.usage_note, v.example_en, v.example_vi, v.category, v.source";
+const EXPR_COLS = "e.id, e.topic_id, e.phrase, e.kind, e.tone, e.meaning_vi, e.usage_note, e.example_en, e.example_vi, e.source";
+
+/** Từ đến hạn ôn (sớm nhất trước). */
+export async function pickDueVocab(db: D1Database, now: string): Promise<Vocab | null> {
+  return db
+    .prepare(
+      `SELECT ${VOCAB_COLS} FROM review_items r JOIN vocabulary v ON v.id = r.item_id
+       WHERE r.item_type = 'vocab' AND r.status = 'learning' AND r.next_review_at <= ? AND v.is_active = 1
+       ORDER BY r.next_review_at LIMIT 1`,
+    )
+    .bind(now)
+    .first<Vocab>();
+}
+
+/** Từ mới (chưa gửi bao giờ): ưu tiên chủ đề tuần, từ bạn tự thêm, từ đã có ví dụ; còn lại ngẫu nhiên. */
+export async function pickNewVocab(db: D1Database, topicId: number | null): Promise<Vocab | null> {
+  const base = `SELECT ${VOCAB_COLS} FROM vocabulary v
+    WHERE v.is_active = 1
+      AND NOT EXISTS (SELECT 1 FROM review_items r WHERE r.item_type = 'vocab' AND r.item_id = v.id)`;
+  const order = "ORDER BY (v.source = 'user') DESC, (v.example_en <> '') DESC, RANDOM() LIMIT 1";
+  if (topicId !== null) {
+    const inTopic = await db.prepare(`${base} AND v.topic_id = ? ${order}`).bind(topicId).first<Vocab>();
+    if (inTopic) return inTopic;
+  }
+  return db.prepare(`${base} ${order}`).first<Vocab>();
+}
+
+/** Thành ngữ: chưa gửi trong chủ đề -> chưa gửi bất kỳ -> gửi lâu nhất rồi. */
+export async function pickExpression(db: D1Database, topicId: number | null): Promise<Expression | null> {
+  const unsent = `SELECT ${EXPR_COLS} FROM expressions e
+    WHERE e.is_active = 1
+      AND NOT EXISTS (SELECT 1 FROM review_items r WHERE r.item_type = 'expression' AND r.item_id = e.id)`;
+  if (topicId !== null) {
+    const inTopic = await db.prepare(`${unsent} AND e.topic_id = ? ORDER BY RANDOM() LIMIT 1`).bind(topicId).first<Expression>();
+    if (inTopic) return inTopic;
+  }
+  const any = await db.prepare(`${unsent} ORDER BY RANDOM() LIMIT 1`).first<Expression>();
+  if (any) return any;
+  return db
+    .prepare(
+      `SELECT ${EXPR_COLS} FROM expressions e JOIN review_items r ON r.item_type = 'expression' AND r.item_id = e.id
+       WHERE e.is_active = 1 ORDER BY r.last_sent_at LIMIT 1`,
+    )
+    .first<Expression>();
+}
+
+export async function getVocab(db: D1Database, id: number): Promise<Vocab | null> {
+  return db.prepare(`SELECT ${VOCAB_COLS} FROM vocabulary v WHERE v.id = ?`).bind(id).first<Vocab>();
+}
+
+export async function getExpression(db: D1Database, id: number): Promise<Expression | null> {
+  return db.prepare(`SELECT ${EXPR_COLS} FROM expressions e WHERE e.id = ?`).bind(id).first<Expression>();
+}
+
+export async function saveVocabEnrichment(
+  db: D1Database,
+  id: number,
+  data: { usage_note: string; example_en: string; example_vi: string },
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE vocabulary SET usage_note = CASE WHEN usage_note = '' THEN ? ELSE usage_note END,
+         example_en = ?, example_vi = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id = ?`,
+    )
+    .bind(data.usage_note, data.example_en, data.example_vi, id)
+    .run();
+}
+
+// ------------------------------------------------------------------ gửi & tiến độ
+
+
+export interface SendRecord {
+  itemType: ItemType;
+  itemId: number;
+  localDate: string;
+  slot: string | null;
+  trigger: "schedule" | "command";
+  isReview: boolean;
+  messageId: number | null;
+}
+
+/** Ghi nhận đã gửi: thêm send_log và cập nhật review_items (mục mới -> learning, ôn lại sau 1 ngày nếu không bấm gì). */
+export async function recordSend(db: D1Database, rec: SendRecord, now: Date = new Date()): Promise<void> {
+  const nowIso = isoNow(now);
+  const firstReview = isoNow(addDays(now, REVIEW_INTERVALS_DAYS[0]));
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO send_log (item_type, item_id, sent_at, local_date, slot, trigger, is_review, telegram_message_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(rec.itemType, rec.itemId, nowIso, rec.localDate, rec.slot, rec.trigger, rec.isReview ? 1 : 0, rec.messageId),
+    db
+      .prepare(
+        `INSERT INTO review_items (item_type, item_id, status, stage, next_review_at, first_sent_at, last_sent_at, times_sent)
+         VALUES (?, ?, 'learning', 0, ?, ?, ?, 1)
+         ON CONFLICT(item_type, item_id) DO UPDATE SET
+           last_sent_at = excluded.last_sent_at,
+           times_sent = review_items.times_sent + 1,
+           -- gửi ôn mà chưa bấm gì: lùi lịch ôn 1 ngày để không gửi lặp ngay
+           next_review_at = CASE WHEN review_items.status = 'learning' THEN excluded.next_review_at
+                                 ELSE review_items.next_review_at END`,
+      )
+      .bind(rec.itemType, rec.itemId, firstReview, nowIso, nowIso),
+  ]);
+}
+
+export async function getReview(db: D1Database, itemType: ItemType, itemId: number): Promise<ReviewItem | null> {
+  return db
+    .prepare("SELECT * FROM review_items WHERE item_type = ? AND item_id = ?")
+    .bind(itemType, itemId)
+    .first<ReviewItem>();
+}
+
+export interface ReviewResult {
+  status: ReviewItem["status"];
+  nextInDays: number | null;
+}
+
+/** Bấm "Đã nhớ" (lên mốc) hoặc "Ôn lại sau" (về mốc đầu). */
+export async function applyReviewResponse(
+  db: D1Database,
+  itemType: ItemType,
+  itemId: number,
+  response: "remembered" | "later",
+  now: Date = new Date(),
+): Promise<ReviewResult> {
+  const item = await getReview(db, itemType, itemId);
+  const stage = item?.stage ?? 0;
+  let newStage: number;
+  let status: ReviewItem["status"];
+  let nextInDays: number | null;
+  if (response === "remembered") {
+    newStage = stage + 1;
+    if (newStage >= REVIEW_INTERVALS_DAYS.length) {
+      status = "remembered";
+      nextInDays = null;
+    } else {
+      status = "learning";
+      nextInDays = REVIEW_INTERVALS_DAYS[newStage];
+    }
+  } else {
+    newStage = 0;
+    status = "learning";
+    nextInDays = REVIEW_INTERVALS_DAYS[0];
+  }
+  const next = nextInDays === null ? null : isoNow(addDays(now, nextInDays));
+  const nowIso = isoNow(now);
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO review_items (item_type, item_id, status, stage, next_review_at, first_sent_at, last_sent_at,
+           times_sent, times_remembered, times_forgot)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+         ON CONFLICT(item_type, item_id) DO UPDATE SET status = excluded.status, stage = excluded.stage,
+           next_review_at = excluded.next_review_at,
+           times_remembered = review_items.times_remembered + excluded.times_remembered,
+           times_forgot = review_items.times_forgot + excluded.times_forgot`,
+      )
+      .bind(itemType, itemId, status, newStage, next, nowIso, nowIso, response === "remembered" ? 1 : 0, response === "later" ? 1 : 0),
+    db
+      .prepare(
+        `UPDATE send_log SET response = ?, responded_at = ?
+         WHERE id = (SELECT id FROM send_log WHERE item_type = ? AND item_id = ? ORDER BY sent_at DESC LIMIT 1)`,
+      )
+      .bind(response, nowIso, itemType, itemId),
+  ]);
+  return { status, nextInDays };
+}
+
+/** Bật/tắt yêu thích, trả về trạng thái mới. */
+export async function toggleFavorite(db: D1Database, itemType: ItemType, itemId: number): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `INSERT INTO review_items (item_type, item_id, status, is_favorite) VALUES (?, ?, 'new', 1)
+       ON CONFLICT(item_type, item_id) DO UPDATE SET is_favorite = 1 - review_items.is_favorite
+       RETURNING is_favorite`,
+    )
+    .bind(itemType, itemId)
+    .first<{ is_favorite: number }>();
+  return row?.is_favorite === 1;
+}
+
+// ------------------------------------------------------------------ thêm mục của bạn
+
+export async function findVocabByKey(db: D1Database, word: string): Promise<Vocab | null> {
+  return db.prepare(`SELECT ${VOCAB_COLS} FROM vocabulary v WHERE v.word_key = ?`).bind(normalizeKey(word)).first<Vocab>();
+}
+
+export async function findExpressionByKey(db: D1Database, phrase: string): Promise<Expression | null> {
+  return db
+    .prepare(`SELECT ${EXPR_COLS} FROM expressions e WHERE e.phrase_key = ?`)
+    .bind(normalizeKey(phrase))
+    .first<Expression>();
+}
+
+export async function insertUserVocab(db: D1Database, v: Omit<Vocab, "id" | "source">): Promise<number> {
+  const res = await db
+    .prepare(
+      `INSERT INTO vocabulary (topic_id, word, word_key, ipa, pos, meaning_vi, usage_note, example_en, example_vi,
+         category, source, source_file)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'user', 'telegram')`,
+    )
+    .bind(v.topic_id, v.word, normalizeKey(v.word), v.ipa, v.pos, v.meaning_vi, v.usage_note, v.example_en, v.example_vi, v.category)
+    .run();
+  return res.meta.last_row_id;
+}
+
+export async function insertUserExpression(db: D1Database, e: Omit<Expression, "id" | "source">): Promise<number> {
+  const res = await db
+    .prepare(
+      `INSERT INTO expressions (topic_id, phrase, phrase_key, kind, tone, meaning_vi, usage_note, example_en, example_vi,
+         category, source, source_file)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'User', 'user', 'telegram')`,
+    )
+    .bind(e.topic_id, e.phrase, normalizeKey(e.phrase), e.kind, e.tone, e.meaning_vi, e.usage_note, e.example_en, e.example_vi)
+    .run();
+  return res.meta.last_row_id;
+}
+
+/** Xóa mục do bạn thêm (nút Hoàn tác). Mục từ CSV không xóa được ở đây. */
+export async function deleteUserItem(db: D1Database, itemType: "vocab" | "expression", id: number): Promise<boolean> {
+  const table = itemType === "vocab" ? "vocabulary" : "expressions";
+  const res = await db.prepare(`DELETE FROM ${table} WHERE id = ? AND source = 'user'`).bind(id).run();
+  if ((res.meta.changes ?? 0) === 0) return false;
+  await db.prepare("DELETE FROM review_items WHERE item_type = ? AND item_id = ?").bind(itemType, id).run();
+  return true;
+}
+
+// ------------------------------------------------------------------ kế hoạch ngày (settings)
+
+export type PlanKey = "vocab" | "expression" | "drill";
+export const PLAN_KEYS: PlanKey[] = ["vocab", "expression", "drill"];
+
+/** Kế hoạch ngày: giá trị bạn đặt (D1) đè lên mặc định. custom = những loại đã đặt riêng. */
+export async function getDailyPlan(
+  db: D1Database,
+  defaults: Record<PlanKey, number>,
+): Promise<{ plan: Record<PlanKey, number>; custom: Set<PlanKey> }> {
+  const { results } = await db
+    .prepare("SELECT key, value FROM settings WHERE key LIKE 'plan.%'")
+    .all<{ key: string; value: string }>();
+  const plan = { ...defaults };
+  const custom = new Set<PlanKey>();
+  for (const r of results) {
+    const k = r.key.slice(5) as PlanKey;
+    const n = Number.parseInt(r.value, 10);
+    if (PLAN_KEYS.includes(k) && !Number.isNaN(n)) {
+      plan[k] = n;
+      custom.add(k);
+    }
+  }
+  return { plan, custom };
+}
+
+export async function setPlanValue(db: D1Database, key: PlanKey, value: number): Promise<void> {
+  await db
+    .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(`plan.${key}`, String(value))
+    .run();
+}
+
+/** Xóa giá trị tự đặt -> dùng lại mặc định. */
+export async function resetPlan(db: D1Database, key?: PlanKey): Promise<void> {
+  if (key) await db.prepare("DELETE FROM settings WHERE key = ?").bind(`plan.${key}`).run();
+  else await db.prepare("DELETE FROM settings WHERE key LIKE 'plan.%'").run();
+}
+
+/** Số mục MỚI đã gửi hôm nay. scheduledOnly: chỉ đếm tin bot tự gửi theo lịch. */
+export async function countSentToday(
+  db: D1Database,
+  localDate: string,
+  itemType: ItemType,
+  scheduledOnly = false,
+): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM send_log WHERE local_date = ? AND item_type = ? AND is_review = 0
+       ${scheduledOnly ? "AND trigger = 'schedule'" : ""}`,
+    )
+    .bind(localDate, itemType)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+export async function countDueVocab(db: D1Database, now: string): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM review_items r JOIN vocabulary v ON v.id = r.item_id
+       WHERE r.item_type = 'vocab' AND r.status = 'learning' AND r.next_review_at <= ? AND v.is_active = 1`,
+    )
+    .bind(now)
+    .first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+/** Đánh dấu khung giờ đã chạy. false nếu đã chạy rồi (cron chạy lại). */
+export async function claimSlot(db: D1Database, localDate: string, slot: string): Promise<boolean> {
+  const res = await db
+    .prepare("INSERT OR IGNORE INTO slot_runs (local_date, slot) VALUES (?, ?)")
+    .bind(localDate, slot)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+// ------------------------------------------------------------------ câu luyện dịch
+
+export interface Drill {
+  id: number;
+  topic_id: number | null;
+  source_vi: string;
+  sample_en: string;
+  alt_en: string;
+  key_hint: string;
+  level: number;
+  category: string;
+}
+
+const DRILL_COLS = "d.id, d.topic_id, d.source_vi, d.sample_en, d.alt_en, d.key_hint, d.level, d.category";
+
+/**
+ * Câu dịch: chưa làm, ưu tiên chủ đề tuần và mức 2–3 (sát trình độ TOEIC 520+);
+ * hết câu mới thì lấy câu lâu chưa gặp nhất.
+ */
+export async function pickDrill(db: D1Database, topicId: number | null): Promise<Drill | null> {
+  const unsent = `SELECT ${DRILL_COLS} FROM translation_drills d
+    WHERE d.is_active = 1
+      AND NOT EXISTS (SELECT 1 FROM review_items r WHERE r.item_type = 'drill' AND r.item_id = d.id)`;
+  const order = "ORDER BY (d.level >= 2) DESC, RANDOM() LIMIT 1";
+  if (topicId !== null) {
+    const inTopic = await db.prepare(`${unsent} AND d.topic_id = ? ${order}`).bind(topicId).first<Drill>();
+    if (inTopic) return inTopic;
+  }
+  const any = await db.prepare(`${unsent} ${order}`).first<Drill>();
+  if (any) return any;
+  return db
+    .prepare(
+      `SELECT ${DRILL_COLS} FROM translation_drills d JOIN review_items r ON r.item_type = 'drill' AND r.item_id = d.id
+       WHERE d.is_active = 1 ORDER BY r.last_sent_at LIMIT 1`,
+    )
+    .first<Drill>();
+}
+
+export async function getDrill(db: D1Database, id: number): Promise<Drill | null> {
+  return db.prepare(`SELECT ${DRILL_COLS} FROM translation_drills d WHERE d.id = ?`).bind(id).first<Drill>();
+}
+
+export async function saveAttempt(
+  db: D1Database,
+  a: { kind: "translate" | "make_sentence"; itemType: ItemType; itemId: number; userText: string; score: number | null; feedback: string },
+): Promise<void> {
+  await db
+    .prepare("INSERT INTO attempts (kind, item_type, item_id, user_text, score, feedback) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(a.kind, a.itemType, a.itemId, a.userText, a.score, a.feedback)
+    .run();
+}
+
+// ------------------------------------------------------------------ trạng thái hội thoại
+
+export interface ConversationState {
+  state: string;
+  payload: Record<string, unknown>;
+}
+
+export async function setState(
+  db: D1Database,
+  chatId: number,
+  state: string,
+  payload: Record<string, unknown>,
+  ttlHours: number,
+  now: Date = new Date(),
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO conversation_state (chat_id, state, payload, expires_at, updated_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(chat_id) DO UPDATE SET state = excluded.state, payload = excluded.payload,
+         expires_at = excluded.expires_at, updated_at = excluded.updated_at`,
+    )
+    .bind(chatId, state, JSON.stringify(payload), isoNow(new Date(now.getTime() + ttlHours * 3_600_000)), isoNow(now))
+    .run();
+}
+
+/** Trạng thái còn hạn, hoặc null. */
+export async function getState(db: D1Database, chatId: number, now: Date = new Date()): Promise<ConversationState | null> {
+  const row = await db
+    .prepare("SELECT state, payload, expires_at FROM conversation_state WHERE chat_id = ?")
+    .bind(chatId)
+    .first<{ state: string; payload: string; expires_at: string | null }>();
+  if (!row) return null;
+  if (row.expires_at && row.expires_at < isoNow(now)) return null;
+  return { state: row.state, payload: JSON.parse(row.payload) as Record<string, unknown> };
+}
+
+export async function clearState(db: D1Database, chatId: number): Promise<void> {
+  await db.prepare("DELETE FROM conversation_state WHERE chat_id = ?").bind(chatId).run();
+}

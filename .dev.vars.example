@@ -1,0 +1,14 @@
+# Sao chép thành .dev.vars để chạy `npm run dev` trên máy. KHÔNG đưa lên git.
+# Khi deploy, đặt từng giá trị bằng: npx wrangler secret put <TÊN>
+
+# Token lấy từ @BotFather
+TELEGRAM_BOT_TOKEN=
+
+# Telegram user ID của bạn (nhắn /start cho @userinfobot). Bot chỉ phục vụ ID này.
+OWNER_TELEGRAM_ID=
+
+# Chuỗi ngẫu nhiên bất kỳ; Telegram gửi kèm mỗi webhook để Worker xác thực
+WEBHOOK_SECRET=
+
+# Khóa API Anthropic (chấm bài dịch, điền ví dụ còn thiếu)
+ANTHROPIC_API_KEY=
