@@ -3,11 +3,11 @@
  * Dùng chung cho lệnh (/vocab, /idiom, /translate, /more) và cron.
  */
 import type { Api } from "grammy";
-import { InlineKeyboard } from "grammy";
 import { ClaudeError, enrichVocab, gradeTranslation } from "./claude";
 import { type DailyPlan, type Env, loadConfig } from "./env";
 import {
   answerBlock,
+  answerKeyboard,
   drillCard,
   drillKeyboard,
   esc,
@@ -232,7 +232,7 @@ export async function gradeAnswer(env: Env, api: Api, chatId: number, drillId: n
     await api.sendMessage(chatId, "Không tìm thấy câu dịch này nữa. Gõ /translate để làm câu khác.");
     return;
   }
-  const next = new InlineKeyboard().text("📝 Câu khác", "more:d");
+  const next = answerKeyboard(drill.id);
   try {
     await api.sendChatAction(chatId, "typing");
     const grade = await gradeTranslation(env, drill, attempt);

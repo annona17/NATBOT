@@ -15,6 +15,7 @@ import {
   gradeAnswer,
 } from "./flows";
 import {
+  answerKeyboard,
   esc,
   expressionCard,
   favOnlyKeyboard,
@@ -34,6 +35,7 @@ import {
 } from "./format";
 import * as repo from "./repo";
 import { isoWeekLabel, localTime } from "./time";
+import { sendSpeech, type SpeechType, TtsError } from "./tts";
 
 export type BotInfo = Bot["botInfo"];
 
@@ -53,6 +55,7 @@ const HELP = [
   "Mặc định mỗi ngày bot tự gửi <b>3 từ vựng – 2 thành ngữ – 1 câu dịch</b>, rải đều theo khung giờ.",
   "Bấm <b>✅ Đã nhớ</b> để giãn lịch ôn (1 → 3 → 7 → 14 → 30 ngày), <b>🔁 Ôn lại sau</b> để gặp lại vào ngày mai,",
   "<b>📌 Học sau</b> để cất lại, thôi nhắc. Chưa bấm gì thì bot 🔔 nhắc lại sau 1 giờ (chỉnh trong /settings).",
+  "<b>🔊 Nghe</b> để nghe phát âm từ và câu ví dụ.",
 ].join("\n");
 
 // Giữ thông tin bot giữa các request trong cùng isolate để khỏi gọi getMe mỗi lần.
@@ -244,6 +247,17 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
     await ctx.editMessageText(savedText(total, items), { parse_mode: "HTML", reply_markup: savedKeyboard(items) });
   });
 
+  // 🔊 Nghe: gửi tin thoại phát âm ngay dưới thẻ.
+  b.callbackQuery(/^tts:(v|e|d):(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery("🔊 Đang chuẩn bị âm thanh…");
+    try {
+      await sendSpeech(env, ctx.api, ctx.chat!.id, ctx.match[1] as SpeechType, Number(ctx.match[2]), ctx.callbackQuery.message?.message_id);
+    } catch (err) {
+      if (!(err instanceof TtsError)) throw err;
+      await ctx.reply(`⚠️ ${err.message}`);
+    }
+  });
+
   b.callbackQuery(/^fav:(v|e):(\d+)$/, async (ctx) => {
     const short = ctx.match[1] as ShortType;
     const id = Number(ctx.match[2]);
@@ -312,7 +326,7 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
     if (!drill) return ctx.answerCallbackQuery("Không tìm thấy câu này");
     if (ctx.match[1] === "show") {
       await repo.applyReviewResponse(env.DB, "drill", drill.id, "later");
-      await ctx.reply(answerBlock(drill), { parse_mode: "HTML", reply_markup: new InlineKeyboard().text("📝 Câu khác", "more:d") });
+      await ctx.reply(answerBlock(drill), { parse_mode: "HTML", reply_markup: answerKeyboard(drill.id) });
       await ctx.answerCallbackQuery();
     } else {
       await ctx.answerCallbackQuery("Đã bỏ qua");

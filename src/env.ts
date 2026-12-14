@@ -1,5 +1,12 @@
+/** Phần binding Workers AI mà bot dùng (đọc phát âm). */
+export interface AiBinding {
+  run(model: string, inputs: Record<string, unknown>, options?: Record<string, unknown>): Promise<unknown>;
+}
+
 export interface Env {
   DB: D1Database;
+  /** Workers AI (binding "ai" trong wrangler.jsonc): đọc phát âm. Không có thì nút 🔊 báo chưa bật. */
+  AI?: AiBinding;
 
   // vars (wrangler.jsonc)
   TIMEZONE: string;
@@ -10,6 +17,8 @@ export interface Env {
   ANTHROPIC_MODEL: string;
   /** Số giờ chờ rồi nhắc lại từ / thành ngữ chưa phản hồi (mặc định 1, 0 = tắt). Đè được bằng /settings. */
   REMIND_HOURS?: string;
+  /** Giọng đọc Aura-1 cho nút 🔊 Nghe (mặc định asteria). */
+  TTS_VOICE?: string;
 
   // secrets (.dev.vars / wrangler secret put)
   TELEGRAM_BOT_TOKEN: string;

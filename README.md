@@ -96,6 +96,7 @@ npm run webhook -- https://nabot.<tên-tài-khoản>.workers.dev
 | ✅ Đã nhớ / 🔁 Ôn lại sau | (thẻ từ vựng và thành ngữ) lịch ôn 1 → 3 → 7 → 14 → 30 ngày; qua mốc cuối là đã thuộc. Ôn lại sau = về mốc 1 ngày |
 | 📌 Học sau | cất vào danh sách `/saved`, bot thôi nhắc mục này |
 | ⭐ Lưu | bật/tắt yêu thích |
+| 🔊 Nghe | tin thoại phát âm: đọc từ / thành ngữ 2 lần (ngắt nghỉ) rồi đọc câu ví dụ. Dưới đáp án câu dịch có 🔊 Nghe đáp án |
 
 Từ lấy từ PDF chưa có ví dụ: lần đầu gửi, bot nhờ Claude điền lưu ý + câu ví dụ và lưu thẳng vào D1.
 `sync` không xóa phần này (ô trống trong CSV không ghi đè nội dung đã có).
@@ -127,8 +128,18 @@ gửi lại với nhãn 🔔 *Nhắc lại* sau `REMIND_HOURS` giờ (mặc đ�
 - cứ mỗi `REMIND_HOURS` giờ lại nhắc, không giới hạn số lần, cho tới khi bạn bấm nút;
 - lịch ôn thường (đã bấm nút, tới ngày ôn) vẫn chỉ gửi đúng khung giờ.
 
+### Phát âm (🔊 Nghe)
+
+Dùng Workers AI (binding `"ai"` trong `wrangler.jsonc`, không cần API key), mô hình Deepgram `@cf/deepgram/aura-1`,
+xuất OGG/Opus nên Telegram hiện thành tin thoại. Giọng đặt ở `TTS_VOICE` (mặc định `asteria`; nam: `orion`, `arcas`…).
+Aura không chỉnh được tốc độ, nên "đọc chậm" là đọc từ 2 lần có ngắt nghỉ; muốn chậm hơn nữa thì chỉnh tốc độ phát trong Telegram.
+
+Hạn mức miễn phí: 10.000 neuron/ngày (đặt lại 00:00 UTC = 7h sáng giờ VN), Aura-1 ≈ 1.364 neuron / 1.000 ký tự
+→ khoảng 7.000 ký tự, cỡ 80 lượt nghe *mới* mỗi ngày. Mỗi đoạn đọc chỉ tạo một lần: bot lưu `file_id` của Telegram
+vào bảng `audio_cache` (migration `0003_audio_cache.sql`), nghe lại không tốn thêm. Hết hạn mức thì bot báo, không lỗi.
+
 Cần migration `0002_reminders.sql` (thêm cột `awaiting_since`, `nag_count`, `saved_at` vào `review_items`):
-chạy `npm run db:migrate:remote` **trước** khi deploy bản này.
+và `0003_audio_cache.sql` (bảng `audio_cache`): chạy `npm run db:migrate:remote` **trước** khi deploy bản này.
 
 ## Kiểm thử
 

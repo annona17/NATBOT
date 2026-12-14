@@ -727,6 +727,20 @@ export async function saveAttempt(
     .run();
 }
 
+// ------------------------------------------------------------------ phát âm (audio_cache)
+
+export async function getAudio(db: D1Database, key: string): Promise<string | null> {
+  const row = await db.prepare("SELECT file_id FROM audio_cache WHERE key = ?").bind(key).first<{ file_id: string }>();
+  return row?.file_id ?? null;
+}
+
+export async function saveAudio(db: D1Database, key: string, fileId: string, chars: number): Promise<void> {
+  await db
+    .prepare("INSERT INTO audio_cache (key, file_id, chars) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET file_id = excluded.file_id")
+    .bind(key, fileId, chars)
+    .run();
+}
+
 // ------------------------------------------------------------------ trạng thái hội thoại
 
 export interface ConversationState {

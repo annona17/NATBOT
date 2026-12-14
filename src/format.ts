@@ -20,6 +20,7 @@ const TONE_LABEL: Record<string, string> = {
 //   sv:<v|e>:<id>               📌 Học sau (cất vào danh sách, thôi nhắc)
 //   ul:<v|e>:<id>               lấy ra khỏi Học sau và học lại ngay
 //   fav:<v|e>:<id>              bật/tắt yêu thích
+//   tts:<v|e|d>:<id>            🔊 nghe phát âm (từ / thành ngữ / đáp án mẫu câu dịch)
 //   topic:<id>                  chọn chủ đề tuần
 //   more:v                      học thêm 1 từ khi đã đủ quota
 //   undo:<v|e>:<id>             xóa mục vừa thêm qua /add
@@ -92,7 +93,8 @@ function reviewKeyboard(type: ShortType, id: number, isFavorite: boolean): Inlin
     .text("🔁 Ôn lại sau", `rv:${type}:${id}:later`)
     .row()
     .text("📌 Học sau", `sv:${type}:${id}`)
-    .text(favLabel(isFavorite), `fav:${type}:${id}`);
+    .text(favLabel(isFavorite), `fav:${type}:${id}`)
+    .text("🔊 Nghe", `tts:${type}:${id}`);
 }
 
 export function vocabKeyboard(id: number, isFavorite = false): InlineKeyboard {
@@ -103,9 +105,9 @@ export function expressionKeyboard(id: number, isFavorite = false): InlineKeyboa
   return reviewKeyboard("e", id, isFavorite);
 }
 
-/** Sau khi đã bấm Đã nhớ / Ôn lại: chỉ còn nút yêu thích. */
+/** Sau khi đã bấm Đã nhớ / Ôn lại / Học sau: còn nút yêu thích và nút nghe. */
 export function favOnlyKeyboard(type: ShortType, id: number, isFavorite: boolean): InlineKeyboard {
-  return new InlineKeyboard().text(favLabel(isFavorite), `fav:${type}:${id}`);
+  return new InlineKeyboard().text(favLabel(isFavorite), `fav:${type}:${id}`).text("🔊 Nghe", `tts:${type}:${id}`);
 }
 
 export function topicKeyboard(topics: Topic[], currentId: number | null): InlineKeyboard {
@@ -129,6 +131,11 @@ export function drillCard(d: Drill, opts: { topicName?: string } = {}): string {
 
 export function drillKeyboard(id: number): InlineKeyboard {
   return new InlineKeyboard().text("👀 Xem đáp án", `dr:show:${id}`).text("⏭ Bỏ qua", `dr:skip:${id}`);
+}
+
+/** Dưới đáp án / kết quả chấm: nghe đáp án mẫu, làm câu khác. */
+export function answerKeyboard(drillId: number): InlineKeyboard {
+  return new InlineKeyboard().text("🔊 Nghe đáp án", `tts:d:${drillId}`).text("📝 Câu khác", "more:d");
 }
 
 export function answerBlock(d: Drill): string {

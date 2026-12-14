@@ -15,6 +15,11 @@
     }
   ],
 
+  // Workers AI: đọc phát âm cho nút 🔊 Nghe (Deepgram Aura-1, dùng hạn mức miễn phí 10.000 neuron/ngày).
+  "ai": {
+    "binding": "AI"
+  },
+
   // Cron chạy mỗi 30 phút (giờ UTC); code tự kiểm tra có trùng khung giờ gửi tin hay không.
   // Chỉ dùng 1 trong 5 cron trigger của gói Free.
   "triggers": {
@@ -31,6 +36,8 @@
     "DAILY_DRILL_QUOTA": "1",
     // Từ / thành ngữ gửi rồi mà chưa bấm nút: nhắc lại sau bấy nhiêu giờ (0 = tắt). Chỉnh được qua /settings.
     "REMIND_HOURS": "1",
+    // Giọng đọc cho nút 🔊 Nghe (Aura-1): asteria, luna, athena, hera (nữ) · orion, arcas, perseus, zeus (nam)…
+    "TTS_VOICE": "asteria",
     "ANTHROPIC_MODEL": "claude-haiku-5-5"
   },
 

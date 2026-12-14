@@ -11,7 +11,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import type { Update } from "grammy/types";
-import { Api } from "grammy";
+import { Api, InputFile } from "grammy";
 import { type BotInfo, createBot } from "../src/bot";
 import { daySequence, runScheduled, targetUpTo } from "../src/scheduler";
 import type { Env } from "../src/env";
@@ -70,6 +70,17 @@ for (const f of readdirSync(join(ROOT, "migrations")).filter((n) => n.endsWith("
 sqlite.exec(readFileSync(join(ROOT, "data", "build", "sync.sql"), "utf8"));
 
 const OWNER = 111;
+
+/** Workers AI giả: ghi lại lệnh gọi, trả về vài byte "OGG". failAi = true thì báo lỗi (vd hết hạn mức). */
+const aiCalls: { model: string; inputs: Record<string, unknown>; options?: Record<string, unknown> }[] = [];
+let failAi = false;
+const fakeAi = {
+  async run(model: string, inputs: Record<string, unknown>, options?: Record<string, unknown>) {
+    aiCalls.push({ model, inputs, options });
+    if (failAi) throw new Error("3036: Account limited: daily free allocation exceeded");
+    return new Response(new Uint8Array([0x4f, 0x67, 0x67, 0x53]));
+  },
+};
 const env: Env = {
   DB: fakeD1(sqlite),
   TIMEZONE: "Asia/Ho_Chi_Minh",
@@ -82,6 +93,7 @@ const env: Env = {
   OWNER_TELEGRAM_ID: String(OWNER),
   WEBHOOK_SECRET: "s",
   ANTHROPIC_API_KEY: "", // không gọi Claude thật
+  AI: fakeAi,
 };
 
 interface Call {
@@ -114,7 +126,12 @@ function fakeTelegram(api: Api) {
       failNextEdit = null;
       return { ok: false, error_code: 400, description } as any;
     }
-    const result = method === "sendMessage" ? { message_id: nextMsgId++, date: 0, chat: { id: OWNER, type: "private" } } : true;
+    const result =
+      method === "sendMessage"
+        ? { message_id: nextMsgId++, date: 0, chat: { id: OWNER, type: "private" } }
+        : method === "sendVoice"
+          ? { message_id: nextMsgId++, date: 0, chat: { id: OWNER, type: "private" }, voice: { file_id: `VOICE_${nextMsgId}`, file_unique_id: "u", duration: 2 } }
+          : true;
     return { ok: true, result } as any;
   });
 }
@@ -232,7 +249,7 @@ await test("bấm Đã nhớ: lên mốc 1, ôn lại sau 3 ngày; Ôn lại sau
   const out = await press(`rv:v:${a}:rem`);
   const edit = out.find((c) => c.method === "editMessageText")!;
   assert.match(edit.payload.text, /ôn lại sau 3 ngày/);
-  assert.deepEqual(buttons(edit), [`fav:v:${a}`]);
+  assert.deepEqual(buttons(edit), [`fav:v:${a}`, `tts:v:${a}`]);
   assert.equal(q<{ stage: number }>("SELECT stage FROM review_items WHERE item_type='vocab' AND item_id=?", a).stage, 1);
   await press(`rv:v:${b}:later`);
   const rb = q<{ stage: number; times_forgot: number }>(
@@ -281,7 +298,7 @@ await test("/idiom gửi thành ngữ (chủ đề không có thì lấy chủ �
   const msg = out.find((c) => c.method === "sendMessage")!;
   assert.match(msg.payload.text, /💬|🗣/);
   const id = buttons(msg)[0].split(":")[2];
-  assert.deepEqual(buttons(msg), [`rv:e:${id}:rem`, `rv:e:${id}:later`, `sv:e:${id}`, `fav:e:${id}`]);
+  assert.deepEqual(buttons(msg), [`rv:e:${id}:rem`, `rv:e:${id}:later`, `sv:e:${id}`, `fav:e:${id}`, `tts:e:${id}`]);
 });
 
 await test("/add từ đã có thì không gọi Claude", async () => {
@@ -554,7 +571,7 @@ await test("chưa bấm nút: 🔔 nhắc lại sau 1 giờ giữa các khung, c
   assert.deepEqual((await runScheduled(env, vn(day, "09:00"), api)).sent, ["reminder"]);
   const card = calls.slice(start).find((c) => c.method === "sendMessage")!;
   assert.match(card.payload.text, /🔔 Nhắc lại · bạn chưa trả lời/);
-  assert.deepEqual(buttons(card), [`rv:v:${id}:rem`, `rv:v:${id}:later`, `sv:v:${id}`, `fav:v:${id}`]);
+  assert.deepEqual(buttons(card), [`rv:v:${id}:rem`, `rv:v:${id}:later`, `sv:v:${id}`, `fav:v:${id}`, `tts:v:${id}`]);
   assert.equal(reviewRow("vocab", id).nag_count, 1);
   assert.equal(reviewRow("vocab", id).next_review_at, isoNow(vn(day, "10:00")), "lần nhắc kế tiếp sau 1 giờ nữa");
 
@@ -611,7 +628,7 @@ await test("📌 Học sau: thôi nhắc, xem ở /saved, bấm để học lạ
   const saved = await press(`sv:e:${id}`);
   const edit = saved.find((c) => c.method === "editMessageText")!;
   assert.match(edit.payload.text, /Đã cất vào Học sau/);
-  assert.deepEqual(buttons(edit), [`fav:e:${id}`]);
+  assert.deepEqual(buttons(edit), [`fav:e:${id}`, `tts:e:${id}`]);
   const row = reviewRow("expression", id);
   assert.equal(row.status, "saved");
   assert.equal(row.next_review_at, null);
@@ -640,7 +657,7 @@ await test("📌 Học sau: thôi nhắc, xem ở /saved, bấm để học lạ
   assert.deepEqual((await runScheduled(env, vn("2027-01-04", "10:00"), api)).sent, ["reminder"]);
   const reminder = calls.slice(start).find((c) => c.method === "sendMessage")!;
   assert.match(reminder.payload.text, /🔔 Nhắc lại/);
-  assert.deepEqual(buttons(reminder), [`rv:e:${id}:rem`, `rv:e:${id}:later`, `sv:e:${id}`, `fav:e:${id}`]);
+  assert.deepEqual(buttons(reminder), [`rv:e:${id}:rem`, `rv:e:${id}:later`, `sv:e:${id}`, `fav:e:${id}`, `tts:e:${id}`]);
 });
 
 await test("đầu tuần: tự nhắc chọn chủ đề (1 lần/tuần, bỏ qua nếu tuần đó đã chọn)", async () => {
@@ -666,8 +683,55 @@ await test("đầu tuần: tự nhắc chọn chủ đề (1 lần/tuần, bỏ 
   assert.equal((await runScheduled(env, vn("2027-01-26", "14:00"), api)).topicPrompt, true);
 });
 
+// ------------------------------------------------------------------ phát âm
+
+await test("🔊 Nghe: Workers AI đọc từ 2 lần + câu ví dụ, gửi tin thoại dưới thẻ; nghe lại dùng file_id đã lưu", async () => {
+  const v = q<{ id: number; word: string; example_en: string }>(
+    "SELECT id, word, example_en FROM vocabulary WHERE example_en <> '' AND is_active = 1 LIMIT 1",
+  );
+  const before = aiCalls.length;
+  const out = await press(`tts:v:${v.id}`);
+  assert.equal(aiCalls.length, before + 1);
+  const call = aiCalls[aiCalls.length - 1];
+  assert.equal(call.model, "@cf/deepgram/aura-1");
+  assert.deepEqual(call.inputs, { text: `${v.word}. ... ${v.word}. ... ${v.example_en}`, speaker: "asteria", encoding: "opus", container: "ogg" });
+  assert.ok(out.some((c) => c.method === "sendChatAction" && c.payload.action === "record_voice"));
+  const voice = out.find((c) => c.method === "sendVoice")!;
+  assert.ok(voice.payload.voice instanceof InputFile, "tạo mới thì tải file lên");
+  assert.equal(voice.payload.reply_parameters.message_id, 1, "trả lời ngay dưới thẻ");
+  assert.match(voice.payload.caption, /🔊 <b>/);
+  assert.equal(q<{ n: number }>("SELECT COUNT(*) AS n FROM audio_cache").n, 1);
+
+  const again = await press(`tts:v:${v.id}`);
+  assert.equal(aiCalls.length, before + 1, "không gọi Workers AI lần nữa");
+  const cached = again.find((c) => c.method === "sendVoice")!;
+  assert.match(cached.payload.voice, /^VOICE_\d+$/, "gửi lại bằng file_id");
+});
+
+await test("🔊 Nghe đáp án mẫu câu dịch; báo lỗi rõ khi hết hạn mức hoặc chưa bật Workers AI", async () => {
+  const d = q<{ id: number; sample_en: string }>("SELECT id, sample_en FROM translation_drills WHERE sample_en <> '' LIMIT 1");
+  const shown = await press(`dr:show:${d.id}`);
+  const answer = shown.find((c) => c.method === "sendMessage" && /Đáp án mẫu/.test(c.payload.text))!;
+  assert.deepEqual(buttons(answer), [`tts:d:${d.id}`, "more:d"]);
+  await press(`tts:d:${d.id}`);
+  assert.equal(aiCalls[aiCalls.length - 1].inputs.text, d.sample_en);
+
+  const e = q<{ id: number }>("SELECT id FROM expressions WHERE is_active = 1 ORDER BY id DESC LIMIT 1").id;
+  failAi = true;
+  const quota = await press(`tts:e:${e}`);
+  failAi = false;
+  assert.match(textOf(quota), /hết hạn mức miễn phí hôm nay/);
+  assert.ok(!quota.some((c) => c.method === "sendVoice"));
+
+  const ai = env.AI;
+  env.AI = undefined;
+  const off = await press(`tts:e:${e}`);
+  env.AI = ai;
+  assert.match(textOf(off), /Chưa bật Workers AI/);
+});
+
 await test("thẻ HTML không có thẻ lạ (Telegram chỉ nhận b/i/code)", async () => {
-  const html = calls.filter((c) => c.payload.parse_mode === "HTML").map((c) => c.payload.text as string);
+  const html = calls.filter((c) => c.payload.parse_mode === "HTML").map((c) => (c.payload.text ?? c.payload.caption) as string);
   for (const t of html) {
     const tags = [...t.matchAll(/<\/?([a-z]+)[^>]*>/g)].map((m) => m[1]);
     for (const tag of tags) assert.ok(["b", "i", "s", "code", "tg"].includes(tag), `thẻ lạ <${tag}> trong: ${t.slice(0, 80)}`);
