@@ -8,6 +8,8 @@ export interface Env {
   DAILY_EXPRESSION_QUOTA: string;
   DAILY_DRILL_QUOTA: string;
   ANTHROPIC_MODEL: string;
+  /** Số giờ chờ rồi nhắc lại từ / thành ngữ chưa phản hồi (mặc định 3, 0 = tắt). Đè được bằng /settings. */
+  REMIND_HOURS?: string;
 
   // secrets (.dev.vars / wrangler secret put)
   TELEGRAM_BOT_TOKEN: string;
@@ -29,11 +31,17 @@ export const DEFAULT_PLAN: DailyPlan = { vocab: 3, expression: 2, drill: 1 };
 /** Giới hạn khi chỉnh qua /settings. */
 export const PLAN_LIMITS: DailyPlan = { vocab: 15, expression: 10, drill: 10 };
 
+/** Mặc định / giới hạn số giờ nhắc lại mục chưa phản hồi. */
+export const DEFAULT_REMIND_HOURS = 3;
+export const REMIND_HOURS_LIMIT = 12;
+
 export interface Config {
   timezone: string;
   sendSlots: string[]; // "HH:MM", đã sắp xếp
   /** Kế hoạch mặc định (từ wrangler.jsonc, không có thì DEFAULT_PLAN). Giá trị bạn đặt qua bot nằm trong D1. */
   defaultPlan: DailyPlan;
+  /** Giờ nhắc lại mặc định (giá trị bạn đặt qua bot nằm trong D1). */
+  defaultRemindHours: number;
   ownerId: number;
 }
 
@@ -60,6 +68,7 @@ export function loadConfig(env: Env): Config {
       expression: intOr(env.DAILY_EXPRESSION_QUOTA, DEFAULT_PLAN.expression),
       drill: intOr(env.DAILY_DRILL_QUOTA, DEFAULT_PLAN.drill),
     },
+    defaultRemindHours: Math.max(0, Math.min(REMIND_HOURS_LIMIT, intOr(env.REMIND_HOURS, DEFAULT_REMIND_HOURS))),
     ownerId: intOr(env.OWNER_TELEGRAM_ID, 0),
   };
 }

@@ -8,7 +8,7 @@
  */
 import { Api } from "grammy";
 import { type DailyPlan, type Env, loadConfig } from "./env";
-import { deliverDrill, deliverExpression, deliverVocab, getPlan } from "./flows";
+import { deliverDrill, deliverDue, deliverExpression, deliverVocab, getPlan } from "./flows";
 import * as repo from "./repo";
 import type { PlanKey } from "./repo";
 import { dueSlot, localTime } from "./time";
@@ -50,22 +50,42 @@ export interface SlotRunResult {
   sent: string[];
 }
 
+/** Trong giờ học (từ khung đầu tới khung cuối trong ngày) thì mới nhắc lại giữa các khung. */
+export function withinActiveHours(minutes: number, slots: string[]): boolean {
+  if (!slots.length) return false;
+  const toMin = (s: string) => {
+    const [h, m] = s.split(":").map(Number);
+    return h * 60 + m;
+  };
+  return minutes >= toMin(slots[0]) && minutes <= toMin(slots[slots.length - 1]);
+}
+
 export async function runScheduled(env: Env, now: Date, api?: Api): Promise<SlotRunResult> {
   const config = loadConfig(env);
   const slot = dueSlot(now, config.timezone, config.sendSlots);
-  if (!slot) return { slot: null, skipped: "no_slot", sent: [] };
   const local = localTime(now, config.timezone);
-  if (!(await repo.claimSlot(env.DB, local.date, slot))) return { slot, skipped: "already_ran", sent: [] };
-
   const telegram = api ?? new Api(env.TELEGRAM_BOT_TOKEN);
   const chatId = config.ownerId;
+
+  if (!slot) {
+    // Giữa các khung giờ: chỉ nhắc lại 1 mục gửi rồi mà chưa phản hồi (đã quá REMIND_HOURS giờ),
+    // và chỉ trong giờ học để không nhắc lúc nửa đêm.
+    const sent: string[] = [];
+    if (withinActiveHours(local.minutes, config.sendSlots)) {
+      const res = await deliverDue(env, telegram, chatId, { trigger: "schedule", slot: null, force: true, now, awaitingOnly: true });
+      if (res.status === "sent") sent.push("reminder");
+    }
+    return { slot: null, skipped: "no_slot", sent };
+  }
+  if (!(await repo.claimSlot(env.DB, local.date, slot))) return { slot, skipped: "already_ran", sent: [] };
+
   const { plan } = await getPlan(env);
   const target = targetUpTo(plan, config.sendSlots.length, config.sendSlots.indexOf(slot));
   const opts = { trigger: "schedule" as const, slot, force: true, now };
   const sent: string[] = [];
 
-  // 1 từ đến hạn ôn mỗi khung (không tính vào kế hoạch từ mới).
-  const review = await deliverVocab(env, telegram, chatId, { ...opts, mode: "review" });
+  // 1 mục đến hạn (ôn tập hoặc nhắc lại) mỗi khung, không tính vào kế hoạch mục mới.
+  const review = await deliverDue(env, telegram, chatId, opts);
   if (review.status === "sent") sent.push("review");
 
   for (const type of ["vocab", "expression", "drill"] as PlanKey[]) {
@@ -76,7 +96,7 @@ export async function runScheduled(env: Env, now: Date, api?: Api): Promise<Slot
         type === "vocab"
           ? await deliverVocab(env, telegram, chatId, { ...opts, mode: "new" })
           : type === "expression"
-            ? await deliverExpression(env, telegram, chatId, opts)
+            ? await deliverExpression(env, telegram, chatId, { ...opts, mode: "new" })
             : await deliverDrill(env, telegram, chatId, opts);
       if (res.status !== "sent") break;
       sent.push(type);

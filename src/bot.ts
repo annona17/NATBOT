@@ -1,13 +1,16 @@
 import { Bot, type Context, GrammyError, InlineKeyboard } from "grammy";
 import { analyzeAddition, ClaudeError } from "./claude";
-import { type Env, loadConfig, PLAN_LIMITS } from "./env";
+import { type Env, loadConfig, PLAN_LIMITS, REMIND_HOURS_LIMIT } from "./env";
 import {
   AWAITING_TRANSLATION,
   deliverDrill,
+  deliverDue,
   deliverExpression,
+  deliverItem,
   deliverVocab,
   type DeliverResult,
   getPlan,
+  getRemindHours,
   getStats,
   gradeAnswer,
 } from "./flows";
@@ -23,6 +26,8 @@ import {
   moreKeyboard,
   planKeyboard,
   planText,
+  savedKeyboard,
+  savedText,
   statsKeyboard,
   statsText,
   type ShortType,
@@ -41,17 +46,22 @@ const HELP = [
   "/translate — luyện dịch Việt → Anh (nhắn bản dịch, Claude chấm)",
   "/add &lt;từ hoặc câu&gt; #chủ_đề — thêm vào kho cá nhân",
   "/more — học thêm ngoài kế hoạch ngày",
-  "/settings — chỉnh số từ / thành ngữ / câu dịch mỗi ngày",
+  "/saved — xem danh sách 📌 Học sau",
+  "/settings — chỉnh số từ / thành ngữ / câu dịch mỗi ngày và giờ nhắc lại",
   "/stats — xem tiến độ: hôm nay, tuần này, từ cần ôn, chuỗi ngày học",
   "",
   "Mặc định mỗi ngày bot tự gửi <b>3 từ vựng – 2 thành ngữ – 1 câu dịch</b>, rải đều theo khung giờ.",
-  "Bấm <b>✅ Đã nhớ</b> để giãn lịch ôn (1 → 3 → 7 → 14 → 30 ngày), <b>🔁 Ôn lại sau</b> để gặp lại vào ngày mai.",
+  "Bấm <b>✅ Đã nhớ</b> để giãn lịch ôn (1 → 3 → 7 → 14 → 30 ngày), <b>🔁 Ôn lại sau</b> để gặp lại vào ngày mai,",
+  "<b>📌 Học sau</b> để cất lại, thôi nhắc. Chưa bấm gì thì bot 🔔 nhắc lại sau vài giờ.",
 ].join("\n");
 
 // Giữ thông tin bot giữa các request trong cùng isolate để khỏi gọi getMe mỗi lần.
 let cachedBotInfo: BotInfo | undefined;
 
 const TYPE_MAP: Record<ShortType, "vocab" | "expression"> = { v: "vocab", e: "expression" };
+
+/** Số mục tối đa hiện trong /saved (mỗi mục một nút). */
+const SAVED_LIMIT = 20;
 
 /** botInfo: truyền vào khi chạy thử để khỏi gọi getMe. */
 export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
@@ -87,6 +97,15 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
 
   const weekLabel = () => isoWeekLabel(localTime(new Date(), config.timezone).date);
 
+  /** Nội dung + bàn phím của tin /settings. */
+  const settingsMessage = async () => {
+    const [{ plan, custom, defaults }, remind] = await Promise.all([getPlan(env), getRemindHours(env)]);
+    return [
+      planText(plan, custom, defaults, config.sendSlots, remind),
+      { parse_mode: "HTML" as const, reply_markup: planKeyboard(plan, remind.hours) },
+    ] as const;
+  };
+
   // ---------------------------------------------------------------- lệnh
 
   b.command(["start", "help"], (ctx) => ctx.reply(HELP, { parse_mode: "HTML" }));
@@ -116,14 +135,14 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
   });
 
   b.command("more", async (ctx) => {
-    const due = await repo.countDueVocab(env.DB, repo.isoNow());
+    const due = await repo.countDue(env.DB, repo.isoNow());
     await ctx.reply("📚 Học thêm ngoài kế hoạch ngày (không giới hạn, không làm giảm phần bot tự gửi):", {
       reply_markup: moreKeyboard(due),
     });
   });
 
   b.command("settings", async (ctx) => {
-    // Cho phép gõ nhanh: /settings vocab 5 | /settings reset
+    // Cho phép gõ nhanh: /settings vocab 5 | /settings remind 4 | /settings reset
     const [key, value] = ctx.match.trim().toLowerCase().split(/\s+/);
     const alias: Record<string, repo.PlanKey> = {
       vocab: "vocab", tu: "vocab", "từ": "vocab",
@@ -131,7 +150,14 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
       drill: "drill", translate: "drill", "dịch": "drill",
     };
     if (key === "reset") await repo.resetPlan(env.DB);
-    else if (key && alias[key] && value !== undefined) {
+    else if (key && ["remind", "nhắc", "nhac"].includes(key) && value !== undefined) {
+      const n = Number.parseInt(value, 10);
+      if (Number.isNaN(n) || n < 0 || n > REMIND_HOURS_LIMIT) {
+        await ctx.reply(`Số giờ nhắc lại phải từ 0 (tắt) đến ${REMIND_HOURS_LIMIT}.`);
+        return;
+      }
+      await repo.setRemindHours(env.DB, n);
+    } else if (key && alias[key] && value !== undefined) {
       const n = Number.parseInt(value, 10);
       const k = alias[key];
       if (Number.isNaN(n) || n < 0 || n > PLAN_LIMITS[k]) {
@@ -140,8 +166,7 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
       }
       await repo.setPlanValue(env.DB, k, n);
     }
-    const { plan, custom, defaults } = await getPlan(env);
-    await ctx.reply(planText(plan, custom, defaults, config.sendSlots), { parse_mode: "HTML", reply_markup: planKeyboard(plan) });
+    await ctx.reply(...(await settingsMessage()));
   });
 
   b.command("add", async (ctx) => {
@@ -155,6 +180,11 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
       return;
     }
     await handleAdd(ctx, env, raw, weekLabel());
+  });
+
+  b.command("saved", async (ctx) => {
+    const { total, items } = await repo.listSaved(env.DB, SAVED_LIMIT);
+    await ctx.reply(savedText(total, items), { parse_mode: "HTML", reply_markup: savedKeyboard(items) });
   });
 
   b.command("stats", async (ctx) => {
@@ -192,6 +222,28 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
     await ctx.answerCallbackQuery(status);
   });
 
+  // 📌 Học sau: cất vào danh sách, thôi nhắc.
+  b.callbackQuery(/^sv:(v|e):(\d+)$/, async (ctx) => {
+    const short = ctx.match[1] as ShortType;
+    const id = Number(ctx.match[2]);
+    await repo.saveForLater(env.DB, TYPE_MAP[short], id);
+    const status = "📌 Đã cất vào Học sau — bot thôi nhắc. Xem lại: /saved";
+    await rerenderCard(ctx, env, short, id, status);
+    await ctx.answerCallbackQuery("Đã cất vào Học sau");
+  });
+
+  // Lấy ra khỏi Học sau và gửi thẻ ngay để học lại.
+  b.callbackQuery(/^ul:(v|e):(\d+)$/, async (ctx) => {
+    const type = TYPE_MAP[ctx.match[1] as ShortType];
+    const id = Number(ctx.match[2]);
+    if (!(await repo.unsave(env.DB, type, id))) return ctx.answerCallbackQuery("Mục này không còn trong Học sau");
+    await ctx.answerCallbackQuery("Học lại mục này");
+    await deliverItem(env, ctx.api, ctx.chat!.id, type, id, { trigger: "command", force: true }, false);
+    // Cập nhật lại danh sách trong tin /saved.
+    const { total, items } = await repo.listSaved(env.DB, SAVED_LIMIT);
+    await ctx.editMessageText(savedText(total, items), { parse_mode: "HTML", reply_markup: savedKeyboard(items) });
+  });
+
   b.callbackQuery(/^fav:(v|e):(\d+)$/, async (ctx) => {
     const short = ctx.match[1] as ShortType;
     const id = Number(ctx.match[2]);
@@ -223,16 +275,23 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
     else if (kind === "e") await replyDeliver(ctx, await deliverExpression(env, ctx.api, chatId, opts), "thành ngữ");
     else if (kind === "d") await replyDeliver(ctx, await deliverDrill(env, ctx.api, chatId, opts), "câu dịch");
     else {
-      const res = await deliverVocab(env, ctx.api, chatId, { ...opts, mode: "review" });
-      if (res.status === "empty") await ctx.reply("Không còn từ nào đến hạn ôn 👏");
+      const res = await deliverDue(env, ctx.api, chatId, opts);
+      if (res.status === "empty") await ctx.reply("Không còn mục nào đến hạn ôn 👏");
     }
   });
 
   // Chỉnh kế hoạch ngày bằng nút.
-  b.callbackQuery(/^plan:(vocab|expression|drill):([+=-])$|^plan:reset$/, async (ctx) => {
+  b.callbackQuery(/^plan:(vocab|expression|drill|remind):([+=-])$|^plan:reset$/, async (ctx) => {
     const { plan } = await getPlan(env);
     if (ctx.match[0] === "plan:reset") await repo.resetPlan(env.DB);
-    else {
+    else if (ctx.match[1] === "remind") {
+      const delta = ctx.match[2] === "+" ? 1 : ctx.match[2] === "-" ? -1 : 0;
+      if (delta === 0) return ctx.answerCallbackQuery("Bấm ➖ / ➕ để chỉnh số giờ (0 = tắt)");
+      const cur = (await getRemindHours(env)).hours;
+      const n = Math.max(0, Math.min(REMIND_HOURS_LIMIT, cur + delta));
+      if (n === cur) return ctx.answerCallbackQuery(`Giới hạn 0–${REMIND_HOURS_LIMIT} giờ`);
+      await repo.setRemindHours(env.DB, n);
+    } else {
       const k = ctx.match[1] as repo.PlanKey;
       const delta = ctx.match[2] === "+" ? 1 : ctx.match[2] === "-" ? -1 : 0;
       if (delta === 0) return ctx.answerCallbackQuery("Bấm ➖ / ➕ để chỉnh");
@@ -240,11 +299,7 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
       if (n === plan[k]) return ctx.answerCallbackQuery(`Giới hạn 0–${PLAN_LIMITS[k]}`);
       await repo.setPlanValue(env.DB, k, n);
     }
-    const now = await getPlan(env);
-    await ctx.editMessageText(planText(now.plan, now.custom, now.defaults, config.sendSlots), {
-      parse_mode: "HTML",
-      reply_markup: planKeyboard(now.plan),
-    });
+    await ctx.editMessageText(...(await settingsMessage()));
     await ctx.answerCallbackQuery("Đã lưu");
   });
 

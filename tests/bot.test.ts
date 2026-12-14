@@ -6,7 +6,7 @@
  *   npm run sync:sql && npm test
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -64,7 +64,9 @@ function fakeD1(db: DatabaseSync): D1Database {
 // ------------------------------------------------------------------ chuẩn bị
 
 const sqlite = new DatabaseSync(":memory:");
-sqlite.exec(readFileSync(join(ROOT, "migrations", "0001_init.sql"), "utf8"));
+for (const f of readdirSync(join(ROOT, "migrations")).filter((n) => n.endsWith(".sql")).sort()) {
+  sqlite.exec(readFileSync(join(ROOT, "migrations", f), "utf8"));
+}
 sqlite.exec(readFileSync(join(ROOT, "data", "build", "sync.sql"), "utf8"));
 
 const OWNER = 111;
@@ -278,7 +280,8 @@ await test("/idiom gửi thành ngữ (chủ đề không có thì lấy chủ �
   const out = await command("/idiom");
   const msg = out.find((c) => c.method === "sendMessage")!;
   assert.match(msg.payload.text, /💬|🗣/);
-  assert.ok(buttons(msg)[0].startsWith("fav:e:"));
+  const id = buttons(msg)[0].split(":")[2];
+  assert.deepEqual(buttons(msg), [`rv:e:${id}:rem`, `rv:e:${id}:later`, `sv:e:${id}`, `fav:e:${id}`]);
 });
 
 await test("/add từ đã có thì không gọi Claude", async () => {
@@ -362,7 +365,8 @@ await test("/more hiện menu học thêm, có nút ôn khi có từ đến hạ
   const b = buttons(out.find((c) => c.method === "sendMessage")!);
   assert.deepEqual(b, ["more:v", "more:e", "more:d", "more:r"]);
   const rv = await press("more:r");
-  assert.ok(rv.some((c) => c.method === "sendMessage" && /Ôn tập/.test(c.payload.text)));
+  // Từ này gửi rồi mà chưa bấm nút nên được gắn nhãn nhắc lại thay vì ôn tập.
+  assert.ok(rv.some((c) => c.method === "sendMessage" && /🔔 Nhắc lại/.test(c.payload.text)));
 });
 
 await test("chia kế hoạch 3-2-1 vào 5 khung: xen kẽ từ/thành ngữ, câu dịch cuối ngày", async () => {
@@ -469,8 +473,8 @@ await test("/stats: tiến độ hôm nay, tuần này (giờ địa phương) v
   assert.match(text, /✅ Đã nhớ: <b>1<\/b> · 🔁 Ôn lại sau: <b>1<\/b>/);
   assert.match(text, /📝 Câu đã dịch: <b>3<\/b> · điểm TB <b>7<\/b>\/10/);
   assert.match(text, /📚 Đang học: <b>2<\/b> từ · 🎓 Đã thuộc: <b>1<\/b> từ/);
-  assert.match(text, /⭐ Yêu thích: <b>1<\/b> · 📌 Bạn tự thêm: <b>2<\/b>/);
-  assert.match(text, /không có từ nào đến hạn/);
+  assert.match(text, /⭐ Yêu thích: <b>1<\/b> · 📌 Học sau: <b>0<\/b> · ✍️ Bạn tự thêm: <b>2<\/b>/);
+  assert.match(text, /không có mục nào đến hạn/);
 
   await command("/vocab");
   assert.match((await statsMsg()).payload.text, /📘 Từ mới: <b>3\/3<\/b> ✅/);
@@ -488,11 +492,11 @@ await test("/stats: từ đến hạn (tối đa 5, sớm nhất trước) và n
   );
   const msg = await statsMsg();
   const text = msg.payload.text as string;
-  assert.match(text, /Cần ôn<\/b>: <b>7<\/b> từ đến hạn/);
+  assert.match(text, /Cần ôn<\/b>: <b>7<\/b> mục đến hạn/);
   const bullets = text.split("\n").filter((l) => l.startsWith("• "));
   assert.equal(bullets.length, 5);
   assert.ok(bullets[0].includes(words[0].word.replace(/&/g, "&amp;")), "từ đến hạn sớm nhất đứng đầu");
-  assert.match(text, /… và 2 từ khác/);
+  assert.match(text, /… và 2 mục khác/);
   assert.deepEqual(buttons(msg), ["more:r"]);
   const rv = await press("more:r");
   assert.ok(rv.some((c) => c.method === "sendMessage" && /Ôn tập/.test(c.payload.text)));
@@ -515,6 +519,128 @@ await test("/stats: chuỗi ngày học liên tiếp theo giờ địa phương"
   await press(`rv:v:${Number(buttons(msg)[0].split(":")[2])}:rem`);
   const after = (await statsMsg()).payload.text as string;
   assert.match(after, /Chuỗi <b>3<\/b> ngày liên tiếp\n/);
+});
+
+// ------------------------------------------------------------------ nhắc lại / học sau
+
+const cronApi = () => {
+  const api = new Api(env.TELEGRAM_BOT_TOKEN);
+  fakeTelegram(api);
+  return api;
+};
+/** Giờ Việt Nam -> Date. */
+const vn = (date: string, hhmm: string) => new Date(`${date}T${hhmm}:00+07:00`);
+const reviewRow = (type: string, id: number) =>
+  q<{ status: string; next_review_at: string | null; awaiting_since: string | null; nag_count: number }>(
+    "SELECT status, next_review_at, awaiting_since, nag_count FROM review_items WHERE item_type=? AND item_id=?",
+    type,
+    id,
+  );
+const makeDue = (type: string, id: number) =>
+  sqlite.prepare("UPDATE review_items SET next_review_at = '2000-01-01T00:00:00Z' WHERE item_type=? AND item_id=?").run(type, id);
+const resetLearning = () =>
+  sqlite.exec("DELETE FROM send_log; DELETE FROM review_items; DELETE FROM attempts; DELETE FROM settings; DELETE FROM slot_runs; DELETE FROM conversation_state;");
+
+await test("chưa bấm nút: 🔔 nhắc lại sau 3 giờ giữa các khung, chỉ trong giờ học; bấm Đã nhớ thì thôi nhắc", async () => {
+  resetLearning();
+  const api = cronApi();
+  const day = "2026-12-28";
+  assert.deepEqual((await runScheduled(env, vn(day, "08:00"), api)).sent, ["vocab"]);
+  const id = q<{ item_id: number }>("SELECT item_id FROM send_log WHERE item_type='vocab' ORDER BY id DESC LIMIT 1").item_id;
+  assert.equal(reviewRow("vocab", id).awaiting_since, isoNow(vn(day, "08:00")));
+  assert.deepEqual((await runScheduled(env, vn(day, "10:00"), api)).sent, [], "chưa đủ 3 giờ");
+
+  const start = calls.length;
+  assert.deepEqual((await runScheduled(env, vn(day, "11:00"), api)).sent, ["reminder"]);
+  const card = calls.slice(start).find((c) => c.method === "sendMessage")!;
+  assert.match(card.payload.text, /🔔 Nhắc lại · bạn chưa trả lời/);
+  assert.deepEqual(buttons(card), [`rv:v:${id}:rem`, `rv:v:${id}:later`, `sv:v:${id}`, `fav:v:${id}`]);
+  assert.equal(reviewRow("vocab", id).nag_count, 1);
+  assert.equal(reviewRow("vocab", id).next_review_at, isoNow(vn(day, "14:00")), "lần nhắc kế tiếp sau 3 giờ nữa");
+
+  // Ngoài giờ học (trước khung đầu, sau khung cuối) thì không nhắc.
+  makeDue("vocab", id);
+  assert.deepEqual((await runScheduled(env, vn(day, "06:00"), api)).sent, []);
+  assert.deepEqual((await runScheduled(env, vn(day, "22:00"), api)).sent, []);
+
+  // Bấm Đã nhớ: hết chờ. Lịch ôn thường chỉ gửi ở khung giờ, không gửi giữa các khung.
+  await press(`rv:v:${id}:rem`);
+  assert.equal(reviewRow("vocab", id).awaiting_since, null);
+  assert.equal(reviewRow("vocab", id).nag_count, 0);
+  makeDue("vocab", id);
+  assert.deepEqual((await runScheduled(env, vn(day, "12:00"), api)).sent, []);
+  const slot = await runScheduled(env, vn(day, "14:00"), api);
+  assert.ok(slot.sent.includes("review"), "đến khung giờ thì gửi ôn");
+  const reviewCard = calls.slice(start).filter((c) => c.method === "sendMessage" && /🔁 Ôn tập/.test(c.payload.text));
+  assert.equal(reviewCard.length, 1);
+});
+
+await test("nhắc quá 3 lần liền thì chỉ nhắc 1 lần/ngày; chỉnh giờ nhắc bằng /settings (0 = tắt)", async () => {
+  resetLearning();
+  const api = cronApi();
+  const day = "2026-12-29";
+  await runScheduled(env, vn(day, "08:00"), api);
+  const id = q<{ item_id: number }>("SELECT item_id FROM send_log WHERE item_type='vocab' ORDER BY id DESC LIMIT 1").item_id;
+  sqlite.prepare("UPDATE review_items SET nag_count = 2, next_review_at = '2000-01-01T00:00:00Z' WHERE item_type='vocab' AND item_id=?").run(id);
+  assert.deepEqual((await runScheduled(env, vn(day, "10:00"), api)).sent, ["reminder"]);
+  assert.equal(reviewRow("vocab", id).nag_count, 3);
+  assert.equal(reviewRow("vocab", id).next_review_at, isoNow(vn("2026-12-30", "10:00")), "lần nhắc thứ 3: hẹn 1 ngày sau");
+
+  const shown = (await command("/settings")).find((c) => c.method === "sendMessage")!;
+  assert.match(shown.payload.text, /🔔 Nhắc lại mục chưa trả lời: sau <b>3<\/b> giờ <i>\(mặc định\)/);
+  assert.ok(buttons(shown).includes("plan:remind:+"));
+  const plus = await press("plan:remind:+");
+  assert.match(plus.find((c) => c.method === "editMessageText")!.payload.text, /sau <b>4<\/b> giờ <i>\(tự đặt, mặc định 3\)/);
+  assert.match(textOf(await command("/settings remind 99")), /từ 0 \(tắt\) đến 12/);
+  assert.match(textOf(await command("/settings remind 0")), /Nhắc lại mục chưa trả lời: <b>tắt<\/b>/);
+  // Tắt nhắc: mục mới chưa trả lời thì hôm sau mới gửi lại.
+  const sentAt = vn("2026-12-31", "08:00");
+  await runScheduled(env, sentAt, api);
+  const id2 = q<{ item_id: number }>("SELECT item_id FROM send_log WHERE item_type='vocab' ORDER BY id DESC LIMIT 1").item_id;
+  assert.equal(reviewRow("vocab", id2).next_review_at, isoNow(new Date(sentAt.getTime() + 86_400_000)));
+  await command("/settings reset");
+  assert.equal(q<{ n: number }>("SELECT COUNT(*) AS n FROM settings").n, 0);
+});
+
+await test("📌 Học sau: thôi nhắc, xem ở /saved, bấm để học lại; thành ngữ cũng được nhắc", async () => {
+  resetLearning();
+  const api = cronApi();
+  const card = (await command("/idiom")).find((c) => c.method === "sendMessage")!;
+  const id = Number(buttons(card)[0].split(":")[2]);
+  const phrase = q<{ phrase: string }>("SELECT phrase FROM expressions WHERE id=?", id).phrase;
+  const saved = await press(`sv:e:${id}`);
+  const edit = saved.find((c) => c.method === "editMessageText")!;
+  assert.match(edit.payload.text, /Đã cất vào Học sau/);
+  assert.deepEqual(buttons(edit), [`fav:e:${id}`]);
+  const row = reviewRow("expression", id);
+  assert.equal(row.status, "saved");
+  assert.equal(row.next_review_at, null);
+  assert.equal(row.awaiting_since, null);
+  assert.equal(q<{ response: string }>("SELECT response FROM send_log WHERE item_type='expression' AND item_id=?", id).response, "saved");
+  // Không bị nhắc, kể cả ở khung giờ.
+  assert.deepEqual((await runScheduled(env, vn("2027-01-04", "10:00"), api)).sent, []);
+  assert.match((await statsMsg()).payload.text, /📌 Học sau: <b>1<\/b>/);
+
+  const list = (await command("/saved")).find((c) => c.method === "sendMessage")!;
+  assert.match(list.payload.text, /Học sau<\/b>: 1 mục/);
+  assert.ok(list.payload.text.includes(phrase.replace(/&/g, "&amp;").replace(/</g, "&lt;")));
+  assert.deepEqual(buttons(list), [`ul:e:${id}`]);
+
+  const relearn = await press(`ul:e:${id}`);
+  assert.ok(relearn.some((c) => c.method === "sendMessage" && buttons(c).includes(`rv:e:${id}:rem`)), "gửi lại thẻ");
+  assert.ok(relearn.some((c) => c.method === "editMessageText" && /đang trống/.test(c.payload.text)), "danh sách cập nhật");
+  assert.equal(reviewRow("expression", id).status, "learning");
+  assert.ok(reviewRow("expression", id).awaiting_since, "đang chờ phản hồi");
+  const again = await press(`ul:e:${id}`);
+  assert.ok(again.some((c) => c.method === "answerCallbackQuery" && /không còn/.test(c.payload.text)));
+
+  // Thành ngữ chưa trả lời cũng được nhắc lại.
+  makeDue("expression", id);
+  const start = calls.length;
+  assert.deepEqual((await runScheduled(env, vn("2027-01-04", "10:00"), api)).sent, ["reminder"]);
+  const reminder = calls.slice(start).find((c) => c.method === "sendMessage")!;
+  assert.match(reminder.payload.text, /🔔 Nhắc lại/);
+  assert.deepEqual(buttons(reminder), [`rv:e:${id}:rem`, `rv:e:${id}:later`, `sv:e:${id}`, `fav:e:${id}`]);
 });
 
 await test("thẻ HTML không có thẻ lạ (Telegram chỉ nhận b/i/code)", async () => {

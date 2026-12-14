@@ -3,7 +3,7 @@ import { InlineKeyboard } from "grammy";
 import type { Grade } from "./claude";
 import type { DailyPlan } from "./env";
 import type { Stats } from "./flows";
-import type { Drill, Expression, PlanKey, Topic, Vocab } from "./repo";
+import type { Drill, Expression, PlanKey, SavedItem, Topic, Vocab } from "./repo";
 
 export function esc(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -17,16 +17,27 @@ const TONE_LABEL: Record<string, string> = {
 
 // callback_data (tối đa 64 byte):
 //   rv:<v|e>:<id>:<rem|later>   phản hồi ôn tập
+//   sv:<v|e>:<id>               📌 Học sau (cất vào danh sách, thôi nhắc)
+//   ul:<v|e>:<id>               lấy ra khỏi Học sau và học lại ngay
 //   fav:<v|e>:<id>              bật/tắt yêu thích
 //   topic:<id>                  chọn chủ đề tuần
 //   more:v                      học thêm 1 từ khi đã đủ quota
 //   undo:<v|e>:<id>             xóa mục vừa thêm qua /add
 //   dr:<show|skip>:<id>         câu dịch: xem đáp án / bỏ qua
 //   more:<v|e|d|r>              học thêm: từ / thành ngữ / câu dịch / ôn từ đến hạn
-//   plan:<vocab|expression|drill>:<+|->, plan:reset   chỉnh kế hoạch ngày
+//   plan:<vocab|expression|drill|remind>:<+|->, plan:reset   chỉnh kế hoạch ngày / giờ nhắc lại
 export type ShortType = "v" | "e";
 
-export function vocabCard(v: Vocab, opts: { isReview?: boolean; topicName?: string } = {}): string {
+export interface CardOptions {
+  isReview?: boolean;
+  /** Gửi lại vì lần trước chưa bấm nút nào. */
+  isReminder?: boolean;
+  topicName?: string;
+}
+
+const REMINDER_TAG = "🔔 Nhắc lại · bạn chưa trả lời";
+
+export function vocabCard(v: Vocab, opts: CardOptions = {}): string {
   const lines: string[] = [];
   const head = [`📘 <b>${esc(v.word)}</b>`];
   if (v.ipa) head.push(esc(v.ipa));
@@ -40,14 +51,15 @@ export function vocabCard(v: Vocab, opts: { isReview?: boolean; topicName?: stri
     if (v.example_vi) lines.push(`→ ${esc(v.example_vi)}`);
   }
   const tags: string[] = [];
-  if (opts.isReview) tags.push("🔁 Ôn tập");
+  if (opts.isReminder) tags.push(REMINDER_TAG);
+  else if (opts.isReview) tags.push("🔁 Ôn tập");
   if (opts.topicName) tags.push(`#${esc(opts.topicName.replace(/\s*&\s*/g, "_").replace(/\s+/g, ""))}`);
   if (v.source === "user") tags.push("📌 của bạn");
   if (tags.length) lines.push("", tags.join(" · "));
   return lines.join("\n");
 }
 
-export function expressionCard(e: Expression, opts: { topicName?: string } = {}): string {
+export function expressionCard(e: Expression, opts: CardOptions = {}): string {
   const icon = e.kind === "idiom" ? "💬" : "🗣";
   const lines: string[] = [];
   lines.push(`${icon} <b>${esc(e.phrase)}</b>`);
@@ -61,6 +73,8 @@ export function expressionCard(e: Expression, opts: { topicName?: string } = {})
     if (e.example_vi) lines.push(`→ ${esc(e.example_vi)}`);
   }
   const tags: string[] = [e.kind === "idiom" ? "Thành ngữ" : "Câu hay"];
+  if (opts.isReminder) tags.push(REMINDER_TAG);
+  else if (opts.isReview) tags.push("🔁 Ôn tập");
   if (opts.topicName) tags.push(`#${esc(opts.topicName.replace(/\s*&\s*/g, "_").replace(/\s+/g, ""))}`);
   if (e.source === "user") tags.push("📌 của bạn");
   lines.push("", tags.join(" · "));
@@ -71,16 +85,22 @@ function favLabel(isFavorite: boolean): string {
   return isFavorite ? "★ Đã lưu" : "⭐ Lưu";
 }
 
-export function vocabKeyboard(id: number, isFavorite = false): InlineKeyboard {
+/** Thẻ chưa phản hồi sẽ được nhắc lại cho tới khi bấm một trong ba nút đầu. */
+function reviewKeyboard(type: ShortType, id: number, isFavorite: boolean): InlineKeyboard {
   return new InlineKeyboard()
-    .text("✅ Đã nhớ", `rv:v:${id}:rem`)
-    .text("🔁 Ôn lại sau", `rv:v:${id}:later`)
+    .text("✅ Đã nhớ", `rv:${type}:${id}:rem`)
+    .text("🔁 Ôn lại sau", `rv:${type}:${id}:later`)
     .row()
-    .text(favLabel(isFavorite), `fav:v:${id}`);
+    .text("📌 Học sau", `sv:${type}:${id}`)
+    .text(favLabel(isFavorite), `fav:${type}:${id}`);
+}
+
+export function vocabKeyboard(id: number, isFavorite = false): InlineKeyboard {
+  return reviewKeyboard("v", id, isFavorite);
 }
 
 export function expressionKeyboard(id: number, isFavorite = false): InlineKeyboard {
-  return new InlineKeyboard().text(favLabel(isFavorite), `fav:e:${id}`);
+  return reviewKeyboard("e", id, isFavorite);
 }
 
 /** Sau khi đã bấm Đã nhớ / Ôn lại: chỉ còn nút yêu thích. */
@@ -156,25 +176,64 @@ export function gradeCard(d: Drill, attempt: string, g: Grade): string {
 
 const PLAN_LABEL: Record<PlanKey, string> = { vocab: "📘 Từ vựng", expression: "💬 Thành ngữ", drill: "📝 Câu dịch" };
 
-export function planText(plan: DailyPlan, custom: Set<PlanKey>, defaults: DailyPlan, slots: string[]): string {
+export interface RemindSetting {
+  hours: number;
+  custom: boolean;
+  defaults: number;
+}
+
+export function planText(plan: DailyPlan, custom: Set<PlanKey>, defaults: DailyPlan, slots: string[], remind: RemindSetting): string {
   const lines = ["⚙️ <b>Kế hoạch mỗi ngày</b>", ""];
   for (const k of Object.keys(PLAN_LABEL) as PlanKey[]) {
     lines.push(`${PLAN_LABEL[k]}: <b>${plan[k]}</b>${custom.has(k) ? ` <i>(tự đặt, mặc định ${defaults[k]})</i>` : " <i>(mặc định)</i>"}`);
   }
+  const remindVal = remind.hours > 0 ? `sau <b>${remind.hours}</b> giờ` : "<b>tắt</b> (chỉ ôn lại hôm sau)";
+  lines.push(
+    `🔔 Nhắc lại mục chưa trả lời: ${remindVal}${remind.custom ? ` <i>(tự đặt, mặc định ${remind.defaults})</i>` : " <i>(mặc định)</i>"}`,
+  );
   lines.push("", `Bot tự gửi rải đều vào các khung giờ: ${slots.join(" · ")}.`);
   lines.push("Muốn học thêm lúc nào cũng được: /more");
   return lines.join("\n");
 }
 
-export function planKeyboard(plan: DailyPlan): InlineKeyboard {
+export function planKeyboard(plan: DailyPlan, remindHours: number): InlineKeyboard {
   const kb = new InlineKeyboard();
   for (const k of Object.keys(PLAN_LABEL) as PlanKey[]) {
     kb.text("➖", `plan:${k}:-`).text(`${PLAN_LABEL[k]}: ${plan[k]}`, `plan:${k}:=`).text("➕", `plan:${k}:+`).row();
   }
+  kb.text("➖", "plan:remind:-")
+    .text(`🔔 Nhắc lại: ${remindHours > 0 ? `${remindHours} giờ` : "tắt"}`, "plan:remind:=")
+    .text("➕", "plan:remind:+")
+    .row();
   return kb.text("↺ Về mặc định", "plan:reset");
 }
 
 // ------------------------------------------------------------------ học thêm
+
+// ------------------------------------------------------------------ học sau
+
+export function savedText(total: number, items: SavedItem[]): string {
+  if (total === 0) {
+    return "📌 Danh sách <b>Học sau</b> đang trống.\nBấm <b>📌 Học sau</b> trên thẻ từ / thành ngữ để cất lại, bot sẽ thôi nhắc mục đó.";
+  }
+  const lines = [`📌 <b>Học sau</b>: ${total} mục <i>(bot không nhắc các mục này)</i>`, ""];
+  for (const it of items) {
+    lines.push(`${it.item_type === "vocab" ? "📘" : "💬"} <b>${esc(it.text)}</b>${it.meaning_vi ? ` — ${esc(it.meaning_vi)}` : ""}`);
+  }
+  if (total > items.length) lines.push(`<i>… và ${total - items.length} mục khác</i>`);
+  lines.push("", "Bấm một mục để học lại ngay (bot sẽ nhắc tiếp như mục mới).");
+  return lines.join("\n");
+}
+
+export function savedKeyboard(items: SavedItem[]): InlineKeyboard | undefined {
+  if (!items.length) return undefined;
+  const kb = new InlineKeyboard();
+  items.forEach((it, i) => {
+    kb.text(`📖 ${it.text.length > 28 ? `${it.text.slice(0, 27)}…` : it.text}`, `ul:${it.item_type === "vocab" ? "v" : "e"}:${it.item_id}`);
+    if (i % 2 === 1) kb.row();
+  });
+  return kb;
+}
 
 export function moreKeyboard(dueCount: number): InlineKeyboard {
   const kb = new InlineKeyboard()
@@ -182,7 +241,7 @@ export function moreKeyboard(dueCount: number): InlineKeyboard {
     .text("💬 1 thành ngữ", "more:e")
     .row()
     .text("📝 1 câu dịch", "more:d");
-  if (dueCount > 0) kb.text(`🔁 Ôn ${dueCount} từ đến hạn`, "more:r");
+  if (dueCount > 0) kb.text(`🔁 Ôn ${dueCount} mục đến hạn`, "more:r");
   return kb;
 }
 
@@ -220,19 +279,19 @@ export function statsText(s: Stats): string {
   const t = s.totals;
   lines.push("", "<b>Tổng</b>");
   lines.push(`📚 Đang học: <b>${t.learning}</b> từ · 🎓 Đã thuộc: <b>${t.remembered}</b> từ`);
-  lines.push(`⭐ Yêu thích: <b>${t.favorites}</b> · 📌 Bạn tự thêm: <b>${t.userAdded}</b>`);
+  lines.push(`⭐ Yêu thích: <b>${t.favorites}</b> · 📌 Học sau: <b>${t.saved}</b> · ✍️ Bạn tự thêm: <b>${t.userAdded}</b>`);
 
   lines.push("");
-  if (s.dueCount === 0) lines.push("<b>Cần ôn</b>: không có từ nào đến hạn 👏");
+  if (s.dueCount === 0) lines.push("<b>Cần ôn</b>: không có mục nào đến hạn 👏");
   else {
-    lines.push(`<b>Cần ôn</b>: <b>${s.dueCount}</b> từ đến hạn`);
-    for (const d of s.dueWords) lines.push(`• <b>${esc(d.word)}</b>${d.meaning_vi ? ` — ${esc(d.meaning_vi)}` : ""}`);
-    if (s.dueCount > s.dueWords.length) lines.push(`<i>… và ${s.dueCount - s.dueWords.length} từ khác</i>`);
+    lines.push(`<b>Cần ôn</b>: <b>${s.dueCount}</b> mục đến hạn`);
+    for (const d of s.dueItems) lines.push(`• <b>${esc(d.text)}</b>${d.meaning_vi ? ` — ${esc(d.meaning_vi)}` : ""}`);
+    if (s.dueCount > s.dueItems.length) lines.push(`<i>… và ${s.dueCount - s.dueItems.length} mục khác</i>`);
   }
   return lines.join("\n");
 }
 
-/** Có từ đến hạn thì thêm nút ôn ngay (dùng lại handler more:r). */
+/** Có mục đến hạn thì thêm nút ôn ngay (dùng lại handler more:r). */
 export function statsKeyboard(s: Stats): InlineKeyboard | undefined {
   return s.dueCount > 0 ? new InlineKeyboard().text("🔁 Ôn ngay", "more:r") : undefined;
 }

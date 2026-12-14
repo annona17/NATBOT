@@ -41,12 +41,20 @@ export interface ReviewItem {
   id: number;
   item_type: ItemType;
   item_id: number;
-  status: "new" | "learning" | "remembered";
+  status: "new" | "learning" | "remembered" | "saved";
   stage: number;
   next_review_at: string | null;
   times_sent: number;
   is_favorite: number;
+  /** Gửi rồi mà chưa bấm nút nào: thời điểm gửi. NULL = đã phản hồi. */
+  awaiting_since: string | null;
+  /** Số lần đã nhắc lại liên tiếp mà chưa phản hồi. */
+  nag_count: number;
+  saved_at: string | null;
 }
+
+/** Nhắc lại quá bấy nhiêu lần liền mà vẫn chưa phản hồi thì chỉ nhắc 1 lần/ngày. */
+export const MAX_QUICK_REMINDERS = 3;
 
 /** Khoảng cách ôn (ngày) theo mốc. Vượt mốc cuối = đã thuộc. */
 export const REVIEW_INTERVALS_DAYS = [1, 3, 7, 14, 30];
@@ -140,6 +148,18 @@ export async function pickNewVocab(db: D1Database, topicId: number | null): Prom
   return db.prepare(`${base} ${order}`).first<Vocab>();
 }
 
+/** Thành ngữ đến hạn ôn / nhắc lại (sớm nhất trước). */
+export async function pickDueExpression(db: D1Database, now: string): Promise<Expression | null> {
+  return db
+    .prepare(
+      `SELECT ${EXPR_COLS} FROM review_items r JOIN expressions e ON e.id = r.item_id
+       WHERE r.item_type = 'expression' AND r.status = 'learning' AND r.next_review_at <= ? AND e.is_active = 1
+       ORDER BY r.next_review_at LIMIT 1`,
+    )
+    .bind(now)
+    .first<Expression>();
+}
+
 /** Thành ngữ: chưa gửi trong chủ đề -> chưa gửi bất kỳ -> gửi lâu nhất rồi. */
 export async function pickExpression(db: D1Database, topicId: number | null): Promise<Expression | null> {
   const unsent = `SELECT ${EXPR_COLS} FROM expressions e
@@ -194,10 +214,21 @@ export interface SendRecord {
   messageId: number | null;
 }
 
-/** Ghi nhận đã gửi: thêm send_log và cập nhật review_items (mục mới -> learning, ôn lại sau 1 ngày nếu không bấm gì). */
-export async function recordSend(db: D1Database, rec: SendRecord, now: Date = new Date()): Promise<void> {
+/**
+ * Ghi nhận đã gửi: thêm send_log và cập nhật review_items.
+ * Từ vựng / thành ngữ: đánh dấu đang chờ phản hồi; không bấm gì thì được nhắc lại sau
+ * remindHours giờ (0 = tắt nhắc trong ngày), nhắc quá MAX_QUICK_REMINDERS lần liền thì 1 lần/ngày.
+ * Câu dịch: không nhắc, lịch 1 ngày như cũ.
+ */
+export async function recordSend(db: D1Database, rec: SendRecord, now: Date = new Date(), remindHours = 0): Promise<void> {
   const nowIso = isoNow(now);
-  const firstReview = isoNow(addDays(now, REVIEW_INTERVALS_DAYS[0]));
+  const remindable = rec.itemType !== "drill";
+  const prev = await getReview(db, rec.itemType, rec.itemId);
+  // Lần gửi này là nhắc lại nếu lần gửi trước vẫn chưa được phản hồi.
+  const nag = remindable && prev?.status === "learning" && prev.awaiting_since ? prev.nag_count + 1 : 0;
+  const quick = remindable && remindHours > 0 && nag < MAX_QUICK_REMINDERS;
+  const firstReview = isoNow(quick ? new Date(now.getTime() + remindHours * 3_600_000) : addDays(now, REVIEW_INTERVALS_DAYS[0]));
+  const awaiting = remindable ? nowIso : null;
   await db.batch([
     db
       .prepare(
@@ -207,16 +238,20 @@ export async function recordSend(db: D1Database, rec: SendRecord, now: Date = ne
       .bind(rec.itemType, rec.itemId, nowIso, rec.localDate, rec.slot, rec.trigger, rec.isReview ? 1 : 0, rec.messageId),
     db
       .prepare(
-        `INSERT INTO review_items (item_type, item_id, status, stage, next_review_at, first_sent_at, last_sent_at, times_sent)
-         VALUES (?, ?, 'learning', 0, ?, ?, ?, 1)
+        `INSERT INTO review_items (item_type, item_id, status, stage, next_review_at, first_sent_at, last_sent_at, times_sent,
+           awaiting_since, nag_count)
+         VALUES (?, ?, 'learning', 0, ?, ?, ?, 1, ?, 0)
          ON CONFLICT(item_type, item_id) DO UPDATE SET
            last_sent_at = excluded.last_sent_at,
            times_sent = review_items.times_sent + 1,
-           -- gửi ôn mà chưa bấm gì: lùi lịch ôn 1 ngày để không gửi lặp ngay
+           -- gửi (ôn / nhắc) mà chưa bấm gì: hẹn lần nhắc kế tiếp để không gửi lặp ngay
            next_review_at = CASE WHEN review_items.status = 'learning' THEN excluded.next_review_at
-                                 ELSE review_items.next_review_at END`,
+                                 ELSE review_items.next_review_at END,
+           awaiting_since = CASE WHEN review_items.status = 'learning' THEN excluded.awaiting_since
+                                 ELSE review_items.awaiting_since END,
+           nag_count = CASE WHEN review_items.status = 'learning' THEN ? ELSE review_items.nag_count END`,
       )
-      .bind(rec.itemType, rec.itemId, firstReview, nowIso, nowIso),
+      .bind(rec.itemType, rec.itemId, firstReview, nowIso, nowIso, awaiting, nag),
   ]);
 }
 
@@ -268,7 +303,7 @@ export async function applyReviewResponse(
            times_sent, times_remembered, times_forgot)
          VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
          ON CONFLICT(item_type, item_id) DO UPDATE SET status = excluded.status, stage = excluded.stage,
-           next_review_at = excluded.next_review_at,
+           next_review_at = excluded.next_review_at, awaiting_since = NULL, nag_count = 0, saved_at = NULL,
            times_remembered = review_items.times_remembered + excluded.times_remembered,
            times_forgot = review_items.times_forgot + excluded.times_forgot`,
       )
@@ -281,6 +316,66 @@ export async function applyReviewResponse(
       .bind(response, nowIso, itemType, itemId),
   ]);
   return { status, nextInDays };
+}
+
+/** 📌 Học sau: cất vào danh sách riêng, thôi nhắc. Xem lại bằng /saved. */
+export async function saveForLater(db: D1Database, itemType: ItemType, itemId: number, now: Date = new Date()): Promise<void> {
+  const nowIso = isoNow(now);
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO review_items (item_type, item_id, status, stage, next_review_at, first_sent_at, last_sent_at, times_sent, saved_at)
+         VALUES (?, ?, 'saved', 0, NULL, ?, ?, 1, ?)
+         ON CONFLICT(item_type, item_id) DO UPDATE SET status = 'saved', next_review_at = NULL,
+           awaiting_since = NULL, nag_count = 0, saved_at = excluded.saved_at`,
+      )
+      .bind(itemType, itemId, nowIso, nowIso, nowIso),
+    db
+      .prepare(
+        `UPDATE send_log SET response = 'saved', responded_at = ?
+         WHERE id = (SELECT id FROM send_log WHERE item_type = ? AND item_id = ? ORDER BY sent_at DESC LIMIT 1)`,
+      )
+      .bind(nowIso, itemType, itemId),
+  ]);
+}
+
+/** Lấy mục ra khỏi "Học sau" để học lại từ đầu (mốc 0). false nếu mục không nằm trong danh sách. */
+export async function unsave(db: D1Database, itemType: ItemType, itemId: number): Promise<boolean> {
+  const res = await db
+    .prepare(
+      `UPDATE review_items SET status = 'learning', stage = 0, saved_at = NULL, awaiting_since = NULL, nag_count = 0
+       WHERE item_type = ? AND item_id = ? AND status = 'saved'`,
+    )
+    .bind(itemType, itemId)
+    .run();
+  return (res.meta.changes ?? 0) > 0;
+}
+
+export interface SavedItem {
+  item_type: "vocab" | "expression";
+  item_id: number;
+  text: string;
+  meaning_vi: string;
+}
+
+/** Danh sách "Học sau", mới cất trước. */
+export async function listSaved(db: D1Database, limit: number): Promise<{ total: number; items: SavedItem[] }> {
+  const from = `FROM review_items r
+    LEFT JOIN vocabulary v ON r.item_type = 'vocab' AND v.id = r.item_id
+    LEFT JOIN expressions e ON r.item_type = 'expression' AND e.id = r.item_id
+    WHERE r.status = 'saved' AND r.item_type IN ('vocab', 'expression')
+      AND COALESCE(v.is_active, e.is_active) = 1`;
+  const [count, { results }] = await Promise.all([
+    db.prepare(`SELECT COUNT(*) AS n ${from}`).first<{ n: number }>(),
+    db
+      .prepare(
+        `SELECT r.item_type, r.item_id, COALESCE(v.word, e.phrase) AS text, COALESCE(v.meaning_vi, e.meaning_vi) AS meaning_vi
+         ${from} ORDER BY r.saved_at DESC, r.id DESC LIMIT ?`,
+      )
+      .bind(limit)
+      .all<SavedItem>(),
+  ]);
+  return { total: count?.n ?? 0, items: results };
 }
 
 /** Bật/tắt yêu thích, trả về trạng thái mới. */
@@ -375,10 +470,26 @@ export async function setPlanValue(db: D1Database, key: PlanKey, value: number):
     .run();
 }
 
-/** Xóa giá trị tự đặt -> dùng lại mặc định. */
+/** Xóa giá trị tự đặt -> dùng lại mặc định (không truyền key: xóa cả kế hoạch lẫn giờ nhắc). */
 export async function resetPlan(db: D1Database, key?: PlanKey): Promise<void> {
   if (key) await db.prepare("DELETE FROM settings WHERE key = ?").bind(`plan.${key}`).run();
-  else await db.prepare("DELETE FROM settings WHERE key LIKE 'plan.%'").run();
+  else await db.prepare(`DELETE FROM settings WHERE key LIKE 'plan.%' OR key = '${REMIND_KEY}'`).run();
+}
+
+const REMIND_KEY = "remind.hours";
+
+/** Số giờ chờ trước khi nhắc lại mục chưa phản hồi: giá trị bạn đặt, không có thì mặc định. */
+export async function getRemindHours(db: D1Database, fallback: number): Promise<{ hours: number; custom: boolean }> {
+  const row = await db.prepare("SELECT value FROM settings WHERE key = ?").bind(REMIND_KEY).first<{ value: string }>();
+  const n = Number.parseInt(row?.value ?? "", 10);
+  return Number.isNaN(n) ? { hours: fallback, custom: false } : { hours: n, custom: true };
+}
+
+export async function setRemindHours(db: D1Database, hours: number): Promise<void> {
+  await db
+    .prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    .bind(REMIND_KEY, String(hours))
+    .run();
 }
 
 /** Số mục MỚI đã gửi hôm nay. scheduledOnly: chỉ đếm tin bot tự gửi theo lịch. */
@@ -398,15 +509,34 @@ export async function countSentToday(
   return row?.n ?? 0;
 }
 
-export async function countDueVocab(db: D1Database, now: string): Promise<number> {
-  const row = await db
+// Từ vựng / thành ngữ đến hạn: lịch ôn tới hạn, hoặc gửi rồi chưa phản hồi và đã tới giờ nhắc lại.
+const DUE_FROM = `FROM review_items r
+  LEFT JOIN vocabulary v ON r.item_type = 'vocab' AND v.id = r.item_id
+  LEFT JOIN expressions e ON r.item_type = 'expression' AND e.id = r.item_id
+  WHERE r.item_type IN ('vocab', 'expression') AND r.status = 'learning' AND r.next_review_at <= ?
+    AND COALESCE(v.is_active, e.is_active) = 1`;
+
+export async function countDue(db: D1Database, now: string): Promise<number> {
+  const row = await db.prepare(`SELECT COUNT(*) AS n ${DUE_FROM}`).bind(now).first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+/**
+ * Mục đến hạn sớm nhất. awaitingOnly: chỉ mục gửi rồi mà chưa phản hồi (dùng cho lượt nhắc
+ * giữa các khung giờ; lịch ôn thường vẫn chỉ gửi đúng khung giờ).
+ */
+export async function pickDue(
+  db: D1Database,
+  now: string,
+  opts: { awaitingOnly?: boolean } = {},
+): Promise<{ item_type: "vocab" | "expression"; item_id: number } | null> {
+  return db
     .prepare(
-      `SELECT COUNT(*) AS n FROM review_items r JOIN vocabulary v ON v.id = r.item_id
-       WHERE r.item_type = 'vocab' AND r.status = 'learning' AND r.next_review_at <= ? AND v.is_active = 1`,
+      `SELECT r.item_type, r.item_id ${DUE_FROM} ${opts.awaitingOnly ? "AND r.awaiting_since IS NOT NULL" : ""}
+       ORDER BY r.next_review_at, r.id LIMIT 1`,
     )
     .bind(now)
-    .first<{ n: number }>();
-  return row?.n ?? 0;
+    .first<{ item_type: "vocab" | "expression"; item_id: number }>();
 }
 
 // ------------------------------------------------------------------ thống kê (/stats)
@@ -476,6 +606,7 @@ export interface TotalStats {
   remembered: number;
   favorites: number;
   userAdded: number;
+  saved: number;
 }
 
 export async function getTotalStats(db: D1Database): Promise<TotalStats> {
@@ -488,31 +619,32 @@ export async function getTotalStats(db: D1Database): Promise<TotalStats> {
             WHERE r.item_type = 'vocab' AND r.status = 'remembered' AND v.is_active = 1) AS remembered,
          (SELECT COUNT(*) FROM review_items WHERE is_favorite = 1) AS favorites,
          (SELECT COUNT(*) FROM vocabulary WHERE source = 'user')
-           + (SELECT COUNT(*) FROM expressions WHERE source = 'user') AS user_added`,
+           + (SELECT COUNT(*) FROM expressions WHERE source = 'user') AS user_added,
+         (SELECT COUNT(*) FROM review_items WHERE status = 'saved') AS saved`,
     )
-    .first<{ learning: number; remembered: number; favorites: number; user_added: number }>();
+    .first<{ learning: number; remembered: number; favorites: number; user_added: number; saved: number }>();
   return {
     learning: row?.learning ?? 0,
     remembered: row?.remembered ?? 0,
     favorites: row?.favorites ?? 0,
     userAdded: row?.user_added ?? 0,
+    saved: row?.saved ?? 0,
   };
 }
 
-/** Các từ đến hạn ôn, sớm nhất trước. */
-export async function listDueVocab(
+/** Các mục (từ vựng / thành ngữ) đến hạn, sớm nhất trước. */
+export async function listDue(
   db: D1Database,
   now: string,
   limit: number,
-): Promise<{ word: string; meaning_vi: string; next_review_at: string }[]> {
+): Promise<{ text: string; meaning_vi: string; next_review_at: string }[]> {
   const { results } = await db
     .prepare(
-      `SELECT v.word, v.meaning_vi, r.next_review_at FROM review_items r JOIN vocabulary v ON v.id = r.item_id
-       WHERE r.item_type = 'vocab' AND r.status = 'learning' AND r.next_review_at <= ? AND v.is_active = 1
-       ORDER BY r.next_review_at LIMIT ?`,
+      `SELECT COALESCE(v.word, e.phrase) AS text, COALESCE(v.meaning_vi, e.meaning_vi) AS meaning_vi, r.next_review_at
+       ${DUE_FROM} ORDER BY r.next_review_at, r.id LIMIT ?`,
     )
     .bind(now, limit)
-    .all<{ word: string; meaning_vi: string; next_review_at: string }>();
+    .all<{ text: string; meaning_vi: string; next_review_at: string }>();
   return results;
 }
 

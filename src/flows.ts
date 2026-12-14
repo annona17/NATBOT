@@ -28,7 +28,7 @@ export interface DeliverOptions {
   slot?: string | null;
   /** Bỏ qua quota trong ngày (học thêm, hoặc cron đã tự tính quota). */
   force?: boolean;
-  /** Từ vựng: auto = từ đến hạn ôn trước rồi từ mới; review = chỉ từ đến hạn; new = chỉ từ mới. */
+  /** Từ vựng / thành ngữ: auto = mục đến hạn ôn trước rồi mục mới; review = chỉ mục đến hạn; new = chỉ mục mới. */
   mode?: "auto" | "review" | "new";
   /** Thời điểm gửi (cron truyền thời điểm theo lịch; mặc định là bây giờ). */
   now?: Date;
@@ -38,6 +38,12 @@ export type DeliverResult =
   | { status: "sent"; isReview: boolean }
   | { status: "quota_reached"; quota: number }
   | { status: "empty" };
+
+/** Số giờ chờ rồi nhắc lại mục chưa phản hồi (0 = tắt): giá trị bạn đặt qua /settings, không có thì mặc định. */
+export async function getRemindHours(env: Env): Promise<{ hours: number; custom: boolean; defaults: number }> {
+  const defaults = loadConfig(env).defaultRemindHours;
+  return { ...(await repo.getRemindHours(env.DB, defaults)), defaults };
+}
 
 /** Kế hoạch ngày đang áp dụng: giá trị bạn đặt qua /settings, không có thì mặc định. */
 export async function getPlan(env: Env): Promise<{ plan: DailyPlan; custom: Set<repo.PlanKey>; defaults: DailyPlan }> {
@@ -95,43 +101,100 @@ export async function deliverVocab(env: Env, api: Api, chatId: number, opts: Del
     }
   }
 
-  const review = await repo.getReview(env.DB, "vocab", word.id);
-  const msg = await api.sendMessage(chatId, vocabCard(word, { isReview, topicName: await topicName(env, word.topic_id) }), {
-    parse_mode: "HTML",
-    reply_markup: vocabKeyboard(word.id, review?.is_favorite === 1),
-  });
+  await sendCard(env, api, chatId, { type: "vocab", item: word }, opts, isReview);
+  return { status: "sent", isReview };
+}
+
+type CardItem = { type: "vocab"; item: repo.Vocab } | { type: "expression"; item: repo.Expression };
+
+/**
+ * Gửi thẻ từ vựng / thành ngữ và ghi nhận. Mục đang chờ phản hồi (gửi rồi chưa bấm nút)
+ * được đánh dấu 🔔 nhắc lại; mục đã phản hồi mà đến hạn là 🔁 ôn tập.
+ */
+async function sendCard(env: Env, api: Api, chatId: number, card: CardItem, opts: DeliverOptions, isReview: boolean): Promise<void> {
+  const config = loadConfig(env);
+  const now = opts.now ?? new Date();
+  const local = localTime(now, config.timezone);
+  const { item } = card;
+  const review = await repo.getReview(env.DB, card.type, item.id);
+  const isReminder = isReview && review?.status === "learning" && review.awaiting_since !== null;
+  const fav = review?.is_favorite === 1;
+  const cardOpts = { isReview: isReview && !isReminder, isReminder, topicName: await topicName(env, item.topic_id) };
+  const msg =
+    card.type === "vocab"
+      ? await api.sendMessage(chatId, vocabCard(card.item, cardOpts), { parse_mode: "HTML", reply_markup: vocabKeyboard(item.id, fav) })
+      : await api.sendMessage(chatId, expressionCard(card.item, cardOpts), {
+          parse_mode: "HTML",
+          reply_markup: expressionKeyboard(item.id, fav),
+        });
   await repo.recordSend(
     env.DB,
-    { itemType: "vocab", itemId: word.id, localDate: local.date, slot: opts.slot ?? null, trigger: opts.trigger, isReview, messageId: msg.message_id },
+    { itemType: card.type, itemId: item.id, localDate: local.date, slot: opts.slot ?? null, trigger: opts.trigger, isReview, messageId: msg.message_id },
     now,
+    (await getRemindHours(env)).hours,
   );
+}
+
+/**
+ * Gửi mục (từ vựng hoặc thành ngữ) đến hạn sớm nhất: lịch ôn tới hạn hoặc tới giờ nhắc lại.
+ * awaitingOnly: chỉ nhắc mục chưa phản hồi.
+ */
+export async function deliverDue(
+  env: Env,
+  api: Api,
+  chatId: number,
+  opts: DeliverOptions & { awaitingOnly?: boolean },
+): Promise<DeliverResult> {
+  const now = opts.now ?? new Date();
+  const due = await repo.pickDue(env.DB, repo.isoNow(now), { awaitingOnly: opts.awaitingOnly });
+  if (!due) return { status: "empty" };
+  return deliverItem(env, api, chatId, due.item_type, due.item_id, opts, true);
+}
+
+/** Gửi đúng một mục đã biết (vd bấm 📖 Học lại trong /saved). */
+export async function deliverItem(
+  env: Env,
+  api: Api,
+  chatId: number,
+  type: "vocab" | "expression",
+  id: number,
+  opts: DeliverOptions,
+  isReview = true,
+): Promise<DeliverResult> {
+  if (type === "vocab") {
+    const v = await repo.getVocab(env.DB, id);
+    if (!v) return { status: "empty" };
+    await sendCard(env, api, chatId, { type, item: v }, opts, isReview);
+  } else {
+    const e = await repo.getExpression(env.DB, id);
+    if (!e) return { status: "empty" };
+    await sendCard(env, api, chatId, { type, item: e }, opts, isReview);
+  }
   return { status: "sent", isReview };
 }
 
 // ------------------------------------------------------------------ thành ngữ
 
+/** Thành ngữ: như từ vựng — mục đến hạn ôn / nhắc lại trước (không tính quota), rồi mục mới. */
 export async function deliverExpression(env: Env, api: Api, chatId: number, opts: DeliverOptions): Promise<DeliverResult> {
   const config = loadConfig(env);
   const now = opts.now ?? new Date();
   const local = localTime(now, config.timezone);
-  const quota = await quotaReached(env, "expression", local.date, opts);
-  if (quota !== null) return { status: "quota_reached", quota };
+  const mode = opts.mode ?? "auto";
 
-  const topic = await currentTopic(env, now);
-  const expr = await repo.pickExpression(env.DB, topic?.id ?? null);
+  let expr = mode === "new" ? null : await repo.pickDueExpression(env.DB, repo.isoNow(now));
+  const isReview = expr !== null;
+  if (!expr) {
+    if (mode === "review") return { status: "empty" };
+    const quota = await quotaReached(env, "expression", local.date, opts);
+    if (quota !== null) return { status: "quota_reached", quota };
+    const topic = await currentTopic(env, now);
+    expr = await repo.pickExpression(env.DB, topic?.id ?? null);
+  }
   if (!expr) return { status: "empty" };
 
-  const review = await repo.getReview(env.DB, "expression", expr.id);
-  const msg = await api.sendMessage(chatId, expressionCard(expr, { topicName: await topicName(env, expr.topic_id) }), {
-    parse_mode: "HTML",
-    reply_markup: expressionKeyboard(expr.id, review?.is_favorite === 1),
-  });
-  await repo.recordSend(
-    env.DB,
-    { itemType: "expression", itemId: expr.id, localDate: local.date, slot: opts.slot ?? null, trigger: opts.trigger, isReview: false, messageId: msg.message_id },
-    now,
-  );
-  return { status: "sent", isReview: false };
+  await sendCard(env, api, chatId, { type: "expression", item: expr }, opts, isReview);
+  return { status: "sent", isReview };
 }
 
 // ------------------------------------------------------------------ câu dịch
@@ -208,7 +271,7 @@ export interface Stats {
   weekStats: repo.WeekStats;
   totals: repo.TotalStats;
   dueCount: number;
-  dueWords: { word: string; meaning_vi: string }[];
+  dueItems: { text: string; meaning_vi: string }[];
   streak: { days: number; activeToday: boolean };
 }
 
@@ -239,7 +302,7 @@ export async function getStats(env: Env, now: Date = new Date()): Promise<Stats>
   const nowIso = repo.isoNow(now);
   const utc = (localDate: string) => repo.isoNow(localDayStartUtc(localDate, tz));
 
-  const [{ plan }, vocab, expression, drill, reviewedToday, weekStats, totals, dueCount, dueWords, dates, weekTopic] =
+  const [{ plan }, vocab, expression, drill, reviewedToday, weekStats, totals, dueCount, dueItems, dates, weekTopic] =
     await Promise.all([
       getPlan(env),
       repo.countSentToday(env.DB, today, "vocab"),
@@ -253,8 +316,8 @@ export async function getStats(env: Env, now: Date = new Date()): Promise<Stats>
         toUtc: utc(addLocalDays(monday, 7)),
       }),
       repo.getTotalStats(env.DB),
-      repo.countDueVocab(env.DB, nowIso),
-      repo.listDueVocab(env.DB, nowIso, STATS_DUE_LIMIT),
+      repo.countDue(env.DB, nowIso),
+      repo.listDue(env.DB, nowIso, STATS_DUE_LIMIT),
       repo.listActivityDates(env.DB, utcOffsetMinutes(now, tz)),
       repo.getWeekTopic(env.DB, week),
     ]);
@@ -269,7 +332,7 @@ export async function getStats(env: Env, now: Date = new Date()): Promise<Stats>
     weekStats,
     totals,
     dueCount,
-    dueWords,
+    dueItems,
     streak: computeStreak(dates, today),
   };
 }
