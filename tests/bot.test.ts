@@ -575,16 +575,16 @@ await test("chưa bấm nút: 🔔 nhắc lại sau 1 giờ giữa các khung, c
   assert.equal(reviewCard.length, 1);
 });
 
-await test("nhắc quá 3 lần liền thì chỉ nhắc 1 lần/ngày; chỉnh giờ nhắc bằng /settings (0 = tắt)", async () => {
+await test("nhắc mỗi giờ mãi tới khi trả lời (không giãn ra); chỉnh giờ nhắc bằng /settings (0 = tắt)", async () => {
   resetLearning();
   const api = cronApi();
   const day = "2026-12-29";
   await runScheduled(env, vn(day, "08:00"), api);
   const id = q<{ item_id: number }>("SELECT item_id FROM send_log WHERE item_type='vocab' ORDER BY id DESC LIMIT 1").item_id;
-  sqlite.prepare("UPDATE review_items SET nag_count = 2, next_review_at = '2000-01-01T00:00:00Z' WHERE item_type='vocab' AND item_id=?").run(id);
+  sqlite.prepare("UPDATE review_items SET nag_count = 9, next_review_at = '2000-01-01T00:00:00Z' WHERE item_type='vocab' AND item_id=?").run(id);
   assert.deepEqual((await runScheduled(env, vn(day, "10:00"), api)).sent, ["reminder"]);
-  assert.equal(reviewRow("vocab", id).nag_count, 3);
-  assert.equal(reviewRow("vocab", id).next_review_at, isoNow(vn("2026-12-30", "10:00")), "lần nhắc thứ 3: hẹn 1 ngày sau");
+  assert.equal(reviewRow("vocab", id).nag_count, 10);
+  assert.equal(reviewRow("vocab", id).next_review_at, isoNow(vn(day, "11:00")), "nhắc lần thứ 10 vẫn hẹn 1 giờ sau");
 
   const shown = (await command("/settings")).find((c) => c.method === "sendMessage")!;
   assert.match(shown.payload.text, /🔔 Nhắc lại mục chưa trả lời: sau <b>1<\/b> giờ <i>\(mặc định\)/);

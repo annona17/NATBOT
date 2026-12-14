@@ -3,8 +3,7 @@
 -- awaiting_since: thời điểm gửi gần nhất mà bạn chưa bấm nút nào (NULL = đã phản hồi).
 --                 Mục đang chờ sẽ được gửi lại sau REMIND_HOURS giờ cho tới khi bạn bấm
 --                 ✅ Đã nhớ / 🔁 Ôn lại sau / 📌 Học sau.
--- nag_count:      số lần đã nhắc lại liên tiếp mà vẫn chưa phản hồi; quá ngưỡng thì
---                 giãn ra 1 lần/ngày để khỏi nhắc dồn dập.
+-- nag_count:      số lần đã nhắc lại liên tiếp mà vẫn chưa phản hồi (để thống kê).
 -- saved_at:       thời điểm bấm 📌 Học sau (status = 'saved': không nhắc, xem bằng /saved).
 
 ALTER TABLE review_items ADD COLUMN awaiting_since TEXT;

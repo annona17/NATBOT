@@ -53,8 +53,6 @@ export interface ReviewItem {
   saved_at: string | null;
 }
 
-/** Nhắc lại quá bấy nhiêu lần liền mà vẫn chưa phản hồi thì chỉ nhắc 1 lần/ngày. */
-export const MAX_QUICK_REMINDERS = 3;
 
 /** Khoảng cách ôn (ngày) theo mốc. Vượt mốc cuối = đã thuộc. */
 export const REVIEW_INTERVALS_DAYS = [1, 3, 7, 14, 30];
@@ -217,7 +215,7 @@ export interface SendRecord {
 /**
  * Ghi nhận đã gửi: thêm send_log và cập nhật review_items.
  * Từ vựng / thành ngữ: đánh dấu đang chờ phản hồi; không bấm gì thì được nhắc lại sau
- * remindHours giờ (0 = tắt nhắc trong ngày), nhắc quá MAX_QUICK_REMINDERS lần liền thì 1 lần/ngày.
+ * remindHours giờ (0 = tắt nhắc trong ngày), cứ thế nhắc mãi cho tới khi bạn bấm nút.
  * Câu dịch: không nhắc, lịch 1 ngày như cũ.
  */
 export async function recordSend(db: D1Database, rec: SendRecord, now: Date = new Date(), remindHours = 0): Promise<void> {
@@ -226,7 +224,7 @@ export async function recordSend(db: D1Database, rec: SendRecord, now: Date = ne
   const prev = await getReview(db, rec.itemType, rec.itemId);
   // Lần gửi này là nhắc lại nếu lần gửi trước vẫn chưa được phản hồi.
   const nag = remindable && prev?.status === "learning" && prev.awaiting_since ? prev.nag_count + 1 : 0;
-  const quick = remindable && remindHours > 0 && nag < MAX_QUICK_REMINDERS;
+  const quick = remindable && remindHours > 0;
   const firstReview = isoNow(quick ? new Date(now.getTime() + remindHours * 3_600_000) : addDays(now, REVIEW_INTERVALS_DAYS[0]));
   const awaiting = remindable ? nowIso : null;
   await db.batch([
