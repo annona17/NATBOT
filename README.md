@@ -112,6 +112,9 @@ Cron chạy mỗi 30 phút. Ở mỗi khung giờ (`SEND_SLOTS`), bot gửi:
 - phần kế hoạch của khung đó: từ vựng và thành ngữ xen kẽ, câu dịch ở khung cuối ngày.
   Với 3-2-1 và 5 khung: 08:00 từ · 11:30 thành ngữ · 14:00 từ · 17:30 thành ngữ · 21:00 từ + câu dịch.
 
+Đầu mỗi tuần (khung giờ đầu tiên của tuần ISO, thường là 08:00 thứ Hai), nếu tuần đó chưa chọn chủ đề
+thì bot gửi tin 📅 *Tuần mới* kèm nút chọn chủ đề; không chọn thì dùng tiếp chủ đề gần nhất. Mỗi tuần nhắc 1 lần.
+
 Lỡ một khung (cron lỗi) thì khung sau gửi bù; cron chạy lại cùng khung không gửi trùng (bảng `slot_runs`).
 Học thêm bằng lệnh hay `/more` **không** làm giảm phần bot tự gửi.
 

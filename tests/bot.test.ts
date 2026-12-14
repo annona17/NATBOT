@@ -643,6 +643,29 @@ await test("📌 Học sau: thôi nhắc, xem ở /saved, bấm để học lạ
   assert.deepEqual(buttons(reminder), [`rv:e:${id}:rem`, `rv:e:${id}:later`, `sv:e:${id}`, `fav:e:${id}`]);
 });
 
+await test("đầu tuần: tự nhắc chọn chủ đề (1 lần/tuần, bỏ qua nếu tuần đó đã chọn)", async () => {
+  const api = cronApi();
+  // 2027-01-11 là thứ Hai, tuần 2027-W02 chưa chọn chủ đề.
+  let start = calls.length;
+  const mon = await runScheduled(env, vn("2027-01-11", "08:00"), api);
+  assert.equal(mon.topicPrompt, true);
+  const prompt = calls.slice(start).find((c) => c.method === "sendMessage" && /Tuần mới/.test(c.payload.text))!;
+  assert.match(prompt.payload.text, /Tuần mới 2027-W02/);
+  assert.match(prompt.payload.text, /Không chọn thì bot dùng tiếp chủ đề <b>/);
+  assert.equal(buttons(prompt).length, 4);
+  assert.ok(buttons(prompt).every((b) => /^topic:\d+$/.test(b)));
+  // Khung sau cùng tuần: không nhắc lại.
+  start = calls.length;
+  assert.equal((await runScheduled(env, vn("2027-01-11", "11:30"), api)).topicPrompt, false);
+  assert.ok(!calls.slice(start).some((c) => /Tuần mới/.test(c.payload.text ?? "")));
+  // Tuần đã chọn chủ đề từ trước thì không nhắc.
+  const wp = q<{ id: number }>("SELECT id FROM topics WHERE key = 'workplace_tech'").id;
+  sqlite.prepare("INSERT INTO topic_weeks (week_label, topic_id) VALUES ('2027-W03', ?)").run(wp);
+  assert.equal((await runScheduled(env, vn("2027-01-18", "08:00"), api)).topicPrompt, false);
+  // Lỡ sáng thứ Hai (cron lỗi) thì khung chạy kế tiếp trong tuần sẽ nhắc.
+  assert.equal((await runScheduled(env, vn("2027-01-26", "14:00"), api)).topicPrompt, true);
+});
+
 await test("thẻ HTML không có thẻ lạ (Telegram chỉ nhận b/i/code)", async () => {
   const html = calls.filter((c) => c.payload.parse_mode === "HTML").map((c) => c.payload.text as string);
   for (const t of html) {

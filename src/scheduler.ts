@@ -9,9 +9,10 @@
 import { Api } from "grammy";
 import { type DailyPlan, type Env, loadConfig } from "./env";
 import { deliverDrill, deliverDue, deliverExpression, deliverVocab, getPlan } from "./flows";
+import { esc, topicKeyboard } from "./format";
 import * as repo from "./repo";
 import type { PlanKey } from "./repo";
-import { dueSlot, localTime } from "./time";
+import { dueSlot, isoWeekLabel, localTime } from "./time";
 
 /** Gửi tối đa bấy nhiêu mục trong một lần cron để không dồn dập. */
 const MAX_PER_RUN = 3;
@@ -48,6 +49,29 @@ export interface SlotRunResult {
   slot: string | null;
   skipped?: "no_slot" | "already_ran";
   sent: string[];
+  /** Đã gửi tin nhắc chọn chủ đề tuần mới ở lần chạy này. */
+  topicPrompt?: boolean;
+}
+
+/**
+ * Đầu tuần: ở khung giờ đầu tiên của tuần ISO (thường là sáng thứ Hai) mà tuần này chưa chọn
+ * chủ đề thì gửi tin nhắc chọn, kèm nút các chủ đề. Mỗi tuần chỉ nhắc một lần (đánh dấu trong
+ * slot_runs với local_date = nhãn tuần); lỡ sáng thứ Hai thì khung chạy kế tiếp trong tuần sẽ nhắc.
+ */
+async function promptWeekTopic(env: Env, api: Api, chatId: number, localDate: string): Promise<boolean> {
+  const week = isoWeekLabel(localDate);
+  const current = await repo.getWeekTopic(env.DB, week);
+  if (current?.chosen) return false;
+  if (!(await repo.claimSlot(env.DB, week, "topic-prompt"))) return false;
+  const topics = await repo.listTopics(env.DB);
+  if (!topics.length) return false;
+  const lines = [`📅 <b>Tuần mới ${esc(week)}</b> — chọn chủ đề cho tuần này nhé!`];
+  if (current) lines.push(`Không chọn thì bot dùng tiếp chủ đề <b>${esc(current.topic.name_vi || current.topic.name)}</b>.`);
+  await api.sendMessage(chatId, lines.join("\n"), {
+    parse_mode: "HTML",
+    reply_markup: topicKeyboard(topics, current?.topic.id ?? null),
+  });
+  return true;
 }
 
 /** Trong giờ học (từ khung đầu tới khung cuối trong ngày) thì mới nhắc lại giữa các khung. */
@@ -84,6 +108,9 @@ export async function runScheduled(env: Env, now: Date, api?: Api): Promise<Slot
   const opts = { trigger: "schedule" as const, slot, force: true, now };
   const sent: string[] = [];
 
+  // Đầu tuần mới: nhắc chọn chủ đề trước khi gửi bài của khung giờ.
+  const topicPrompt = await promptWeekTopic(env, telegram, chatId, local.date);
+
   // 1 mục đến hạn (ôn tập hoặc nhắc lại) mỗi khung, không tính vào kế hoạch mục mới.
   const review = await deliverDue(env, telegram, chatId, opts);
   if (review.status === "sent") sent.push("review");
@@ -103,5 +130,5 @@ export async function runScheduled(env: Env, now: Date, api?: Api): Promise<Slot
       missing--;
     }
   }
-  return { slot, sent };
+  return { slot, sent, topicPrompt };
 }
