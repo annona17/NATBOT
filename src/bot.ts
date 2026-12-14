@@ -52,7 +52,7 @@ const HELP = [
   "",
   "Mặc định mỗi ngày bot tự gửi <b>3 từ vựng – 2 thành ngữ – 1 câu dịch</b>, rải đều theo khung giờ.",
   "Bấm <b>✅ Đã nhớ</b> để giãn lịch ôn (1 → 3 → 7 → 14 → 30 ngày), <b>🔁 Ôn lại sau</b> để gặp lại vào ngày mai,",
-  "<b>📌 Học sau</b> để cất lại, thôi nhắc. Chưa bấm gì thì bot 🔔 nhắc lại sau vài giờ.",
+  "<b>📌 Học sau</b> để cất lại, thôi nhắc. Chưa bấm gì thì bot 🔔 nhắc lại sau 1 giờ (chỉnh trong /settings).",
 ].join("\n");
 
 // Giữ thông tin bot giữa các request trong cùng isolate để khỏi gọi getMe mỗi lần.
