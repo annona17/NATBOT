@@ -30,7 +30,7 @@
     "DAILY_EXPRESSION_QUOTA": "2",
     "DAILY_DRILL_QUOTA": "1",
     // Từ / thành ngữ gửi rồi mà chưa bấm nút: nhắc lại sau bấy nhiêu giờ (0 = tắt). Chỉnh được qua /settings.
-    "REMIND_HOURS": "3",
+    "REMIND_HOURS": "1",
     "ANTHROPIC_MODEL": "claude-haiku-5-5"
   },
 

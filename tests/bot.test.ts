@@ -541,22 +541,22 @@ const makeDue = (type: string, id: number) =>
 const resetLearning = () =>
   sqlite.exec("DELETE FROM send_log; DELETE FROM review_items; DELETE FROM attempts; DELETE FROM settings; DELETE FROM slot_runs; DELETE FROM conversation_state;");
 
-await test("chưa bấm nút: 🔔 nhắc lại sau 3 giờ giữa các khung, chỉ trong giờ học; bấm Đã nhớ thì thôi nhắc", async () => {
+await test("chưa bấm nút: 🔔 nhắc lại sau 1 giờ giữa các khung, chỉ trong giờ học; bấm Đã nhớ thì thôi nhắc", async () => {
   resetLearning();
   const api = cronApi();
   const day = "2026-12-28";
   assert.deepEqual((await runScheduled(env, vn(day, "08:00"), api)).sent, ["vocab"]);
   const id = q<{ item_id: number }>("SELECT item_id FROM send_log WHERE item_type='vocab' ORDER BY id DESC LIMIT 1").item_id;
   assert.equal(reviewRow("vocab", id).awaiting_since, isoNow(vn(day, "08:00")));
-  assert.deepEqual((await runScheduled(env, vn(day, "10:00"), api)).sent, [], "chưa đủ 3 giờ");
+  assert.deepEqual((await runScheduled(env, vn(day, "08:30"), api)).sent, [], "chưa đủ 1 giờ");
 
   const start = calls.length;
-  assert.deepEqual((await runScheduled(env, vn(day, "11:00"), api)).sent, ["reminder"]);
+  assert.deepEqual((await runScheduled(env, vn(day, "09:00"), api)).sent, ["reminder"]);
   const card = calls.slice(start).find((c) => c.method === "sendMessage")!;
   assert.match(card.payload.text, /🔔 Nhắc lại · bạn chưa trả lời/);
   assert.deepEqual(buttons(card), [`rv:v:${id}:rem`, `rv:v:${id}:later`, `sv:v:${id}`, `fav:v:${id}`]);
   assert.equal(reviewRow("vocab", id).nag_count, 1);
-  assert.equal(reviewRow("vocab", id).next_review_at, isoNow(vn(day, "14:00")), "lần nhắc kế tiếp sau 3 giờ nữa");
+  assert.equal(reviewRow("vocab", id).next_review_at, isoNow(vn(day, "10:00")), "lần nhắc kế tiếp sau 1 giờ nữa");
 
   // Ngoài giờ học (trước khung đầu, sau khung cuối) thì không nhắc.
   makeDue("vocab", id);
@@ -587,10 +587,10 @@ await test("nhắc quá 3 lần liền thì chỉ nhắc 1 lần/ngày; chỉnh 
   assert.equal(reviewRow("vocab", id).next_review_at, isoNow(vn("2026-12-30", "10:00")), "lần nhắc thứ 3: hẹn 1 ngày sau");
 
   const shown = (await command("/settings")).find((c) => c.method === "sendMessage")!;
-  assert.match(shown.payload.text, /🔔 Nhắc lại mục chưa trả lời: sau <b>3<\/b> giờ <i>\(mặc định\)/);
+  assert.match(shown.payload.text, /🔔 Nhắc lại mục chưa trả lời: sau <b>1<\/b> giờ <i>\(mặc định\)/);
   assert.ok(buttons(shown).includes("plan:remind:+"));
   const plus = await press("plan:remind:+");
-  assert.match(plus.find((c) => c.method === "editMessageText")!.payload.text, /sau <b>4<\/b> giờ <i>\(tự đặt, mặc định 3\)/);
+  assert.match(plus.find((c) => c.method === "editMessageText")!.payload.text, /sau <b>2<\/b> giờ <i>\(tự đặt, mặc định 1\)/);
   assert.match(textOf(await command("/settings remind 99")), /từ 0 \(tắt\) đến 12/);
   assert.match(textOf(await command("/settings remind 0")), /Nhắc lại mục chưa trả lời: <b>tắt<\/b>/);
   // Tắt nhắc: mục mới chưa trả lời thì hôm sau mới gửi lại.

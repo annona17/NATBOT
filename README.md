@@ -118,7 +118,7 @@ Học thêm bằng lệnh hay `/more` **không** làm giảm phần bot tự g�
 ### Nhắc lại mục chưa trả lời
 
 Thẻ từ vựng / thành ngữ gửi đi mà bạn **chưa bấm nút nào** (✅ Đã nhớ, 🔁 Ôn lại sau, 📌 Học sau) sẽ được
-gửi lại với nhãn 🔔 *Nhắc lại* sau `REMIND_HOURS` giờ (mặc định 3, chỉnh bằng `/settings remind <giờ>`, 0 = tắt):
+gửi lại với nhãn 🔔 *Nhắc lại* sau `REMIND_HOURS` giờ (mặc định 1 — tức 1 giờ nhắc 1 lần; chỉnh bằng `/settings remind <giờ>`, 0 = tắt):
 - giữa các khung giờ: cron mỗi 30 phút nhắc tối đa 1 mục, chỉ trong giờ học (từ khung đầu đến khung cuối,
   vd 08:00–21:00); ở khung giờ thì mục đến hạn được gửi trước phần kế hoạch như cũ;
 - nhắc liền 3 lần mà vẫn chưa trả lời thì giãn ra 1 lần/ngày cho tới khi bạn bấm nút;

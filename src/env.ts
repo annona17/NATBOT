@@ -8,7 +8,7 @@ export interface Env {
   DAILY_EXPRESSION_QUOTA: string;
   DAILY_DRILL_QUOTA: string;
   ANTHROPIC_MODEL: string;
-  /** Số giờ chờ rồi nhắc lại từ / thành ngữ chưa phản hồi (mặc định 3, 0 = tắt). Đè được bằng /settings. */
+  /** Số giờ chờ rồi nhắc lại từ / thành ngữ chưa phản hồi (mặc định 1, 0 = tắt). Đè được bằng /settings. */
   REMIND_HOURS?: string;
 
   // secrets (.dev.vars / wrangler secret put)
@@ -32,7 +32,7 @@ export const DEFAULT_PLAN: DailyPlan = { vocab: 3, expression: 2, drill: 1 };
 export const PLAN_LIMITS: DailyPlan = { vocab: 15, expression: 10, drill: 10 };
 
 /** Mặc định / giới hạn số giờ nhắc lại mục chưa phản hồi. */
-export const DEFAULT_REMIND_HOURS = 3;
+export const DEFAULT_REMIND_HOURS = 1;
 export const REMIND_HOURS_LIMIT = 12;
 
 export interface Config {
