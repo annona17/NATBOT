@@ -557,6 +557,163 @@ await test("/stats: chuỗi ngày học liên tiếp theo giờ địa phương"
   assert.match(after, /Chuỗi <b>3<\/b> ngày liên tiếp\n/);
 });
 
+// ------------------------------------------------------------------ ôn tập tuần
+
+/** Đặt sẵn từ đã nhớ: check_due = ngày tới lượt ôn, mastery = số lần ôn đúng trước đó. */
+const remembered = (ids: number[], checkDue: string | null, mastery = 0) => {
+  const st = sqlite.prepare(
+    "INSERT INTO review_items (item_type, item_id, status, stage, check_due, mastery) VALUES ('vocab', ?, 'remembered', 1, ?, ?)",
+  );
+  for (const id of ids) st.run(id, checkDue, mastery);
+};
+const seedWords = (n: number, offset = 0) =>
+  (sqlite
+    .prepare(
+      "SELECT id FROM vocabulary WHERE is_active = 1 AND source = 'seed' AND meaning_vi <> '' AND example_en <> '' ORDER BY id LIMIT ? OFFSET ?",
+    )
+    .all(n, offset) as { id: number }[]).map((r) => r.id);
+const question = (sessionId: number, idx: number) =>
+  q<{ id: number; answer: number; item_id: number; kind: string }>(
+    "SELECT id, answer, item_id, kind FROM quiz_questions WHERE session_id = ? AND idx = ?",
+    sessionId,
+    idx,
+  );
+
+const reviewRowQuiz = (id: number) =>
+  q<{ mastery: number; check_due: string | null }>("SELECT mastery, check_due FROM review_items WHERE item_type='vocab' AND item_id=?", id);
+
+await test("Đã nhớ từ vựng: vào lượt ôn Chủ nhật của tuần đó", async () => {
+  resetLearning();
+  const id = cardId(vocabCards(await command("/vocab"))[0]);
+  await press(`rv:v:${id}:rem`);
+  const sunday = addLocalDays(isoWeekStart(todayVN), 6);
+  assert.equal(q<{ check_due: string }>("SELECT check_due FROM review_items WHERE item_type='vocab' AND item_id=?", id).check_due, sunday);
+});
+
+await test("ôn tuần: Chủ nhật 09:00 mời ôn, tạm dừng từ mới; trắc nghiệm 4 dạng; đúng hẹn 4 tuần, sai thì học lại trước từ mới", async () => {
+  resetLearning();
+  sqlite.exec("DELETE FROM quiz_questions; DELETE FROM quiz_sessions;");
+  delete env.VOCAB_HOURS;
+  const api = cronApi();
+  const sun = "2027-03-07"; // Chủ nhật, tuần 2027-W09
+  const fresh = seedWords(6);
+  const [old, notYet, mastered] = seedWords(3, 6);
+  remembered(fresh, sun);
+  remembered([old], "2027-02-07", 1); // từ cũ quá hạn, đã đúng 1 lần
+  remembered([notYet], "2027-04-04"); // chưa tới hạn
+  remembered([mastered], "2027-02-07", 3); // đã thuộc hẳn
+
+  assert.deepEqual((await runScheduled(env, vn("2027-03-06", "10:00"), api)).sent, ["vocab"], "thứ Bảy chưa ôn");
+  resetLearning();
+  remembered(fresh, sun);
+  remembered([old], "2027-02-07", 1);
+  remembered([notYet], "2027-04-04");
+  remembered([mastered], "2027-02-07", 3);
+  assert.deepEqual((await runScheduled(env, vn(sun, "08:30"), api)).sent, ["vocab"], "trước 09:00 chưa mời");
+  // Bỏ từ đang học để thấy rõ việc tạm dừng.
+  sqlite.exec("DELETE FROM review_items WHERE status = 'learning'");
+
+  let start = calls.length;
+  assert.deepEqual((await runScheduled(env, vn(sun, "09:00"), api)).sent, ["quiz"], "mời ôn, không gửi từ mới");
+  const intro = calls.slice(start).find((c) => c.method === "sendMessage")!;
+  assert.match(intro.payload.text, /Ôn tập tuần 2027-W09<\/b> — <b>7<\/b> từ/);
+  const session = q<{ id: number; total: number }>("SELECT id, total FROM quiz_sessions WHERE week_label = '2027-W09'");
+  assert.equal(session.total, 7);
+  assert.deepEqual(buttons(intro), [`qz:go:${session.id}`]);
+  const items = (sqlite.prepare("SELECT item_id FROM quiz_questions WHERE session_id = ? ORDER BY idx").all(session.id) as { item_id: number }[]).map((r) => r.item_id);
+  assert.deepEqual(items.slice(0, 6), fresh, "từ của tuần trước, từ cũ sau");
+  assert.equal(items[6], old);
+  assert.deepEqual((await runScheduled(env, vn(sun, "09:30"), api)).sent, [], "đang ôn dở: tạm dừng từ vựng");
+
+  // Bắt đầu: câu 1 (nghĩa -> từ), 4 phương án, đáp án nằm trong đó.
+  start = calls.length;
+  await press(`qz:go:${session.id}`);
+  const q0 = question(session.id, 0);
+  const first = calls.slice(start).find((c) => c.method === "sendMessage")!;
+  assert.match(first.payload.text, /câu 1\/7/);
+  assert.equal(q0.kind, "meaning");
+  assert.equal(buttons(first).length, 4);
+  assert.ok(buttons(first).every((b, i) => b === `qa:${q0.id}:${i}`));
+
+  // Trả lời: câu 2 (idx 1) sai, còn lại đúng.
+  for (let i = 0; i < 7; i++) {
+    const qi = question(session.id, i);
+    const opt = i === 1 ? (qi.answer + 1) % 4 : qi.answer;
+    start = calls.length;
+    const out = await press(`qa:${qi.id}:${opt}`);
+    const edit = out.find((c) => c.method === "editMessageText")!;
+    assert.match(edit.payload.text, i === 1 ? /❌ Bạn chọn/ : /✅ <b>Đúng!<\/b>/);
+    assert.deepEqual(buttons(edit), [`tts:v:${qi.item_id}`]);
+    if (i === 0) {
+      const again = await press(`qa:${qi.id}:${opt}`);
+      assert.ok(again.some((c) => c.method === "answerCallbackQuery" && /đã trả lời/.test(c.payload.text)), "bấm lại không tính 2 lần");
+    }
+    if (i < 6) {
+      const next = question(session.id, i + 1);
+      if (next.kind === "listen") {
+        const voice = out.find((c) => c.method === "sendVoice")!;
+        const word = q<{ word: string }>("SELECT word FROM vocabulary WHERE id = ?", next.item_id).word;
+        assert.ok(!voice.payload.caption.includes(word), "chú thích tin thoại không lộ đáp án");
+      }
+    }
+  }
+  const kinds = (sqlite.prepare("SELECT kind FROM quiz_questions WHERE session_id = ? ORDER BY idx").all(session.id) as { kind: string }[]).map((r) => r.kind);
+  assert.deepEqual(kinds.slice(0, 4).filter((k) => k !== "meaning").sort(), ["listen", "word", ...(kinds[2] === "cloze" ? ["cloze"] : [])].sort());
+
+  const wrongId = question(session.id, 1).item_id;
+  const wrong = q<{ status: string; relearn: number; check_due: string | null; mastery: number }>(
+    "SELECT status, relearn, check_due, mastery FROM review_items WHERE item_type='vocab' AND item_id=?",
+    wrongId,
+  );
+  assert.deepEqual({ ...wrong }, { status: "learning", relearn: 1, check_due: null, mastery: 0 });
+  const right = reviewRowQuiz(fresh[0]);
+  assert.deepEqual({ ...right }, { mastery: 1, check_due: "2027-04-04" }, "đúng: hẹn ôn lại sau 4 tuần");
+  assert.deepEqual({ ...reviewRowQuiz(old) }, { mastery: 2, check_due: "2027-04-04" });
+
+  const summary = textOf(calls.slice(start));
+  assert.match(summary, /Ôn tập tuần 2027-W09<\/b>: <b>6\/7<\/b> đúng/);
+  assert.match(summary, /Học lại/);
+  assert.match(summary, /🔥 <b>1<\/b> tuần ôn liên tiếp/);
+  // Xong ôn: gửi ngay từ sai để học lại (trước từ mới).
+  const relearn = vocabCards(calls.slice(start)).at(-1)!;
+  assert.equal(cardId(relearn), wrongId);
+  assert.match(relearn.payload.text, /🔁 Ôn tập/);
+  assert.equal(q<{ f: string | null }>("SELECT finished_at AS f FROM quiz_sessions WHERE id = ?", session.id).f !== null, true);
+
+  const evening = (await runScheduled(env, vn(sun, "20:00"), api)).sent;
+  assert.ok(!evening.includes("quiz-reminder"), "đã xong thì không nhắc ôn");
+  assert.deepEqual(evening, ["reminder"], "vòng từ vựng chạy lại: nhắc từ đang học lại");
+  assert.match((await statsMsg()).payload.text, /📝 Ôn tập tuần gần nhất \(2027-W09\): <b>6\/7<\/b> đúng/);
+  env.VOCAB_HOURS = ALL_DAY;
+});
+
+await test("ôn tuần: 20:00 Chủ nhật chưa làm thì nhắc 1 lần; tuần không có từ thì không mời", async () => {
+  resetLearning();
+  delete env.VOCAB_HOURS;
+  const api = cronApi();
+  assert.deepEqual((await runScheduled(env, vn("2027-03-21", "09:00"), api)).sent, ["vocab"], "không có từ để ôn: chạy như thường");
+  resetLearning();
+  const sun = "2027-03-14";
+  remembered(seedWords(2), sun);
+  assert.deepEqual((await runScheduled(env, vn(sun, "09:00"), api)).sent, ["quiz"]);
+  assert.deepEqual((await runScheduled(env, vn(sun, "19:30"), api)).sent, []);
+  const start = calls.length;
+  assert.deepEqual((await runScheduled(env, vn(sun, "20:00"), api)).sent, ["quiz-reminder"]);
+  assert.match(textOf(calls.slice(start)), /còn <b>2<\/b> câu ôn tập tuần 2027-W10/);
+  assert.deepEqual((await runScheduled(env, vn(sun, "20:30"), api)).sent, [], "chỉ nhắc 1 lần");
+  env.VOCAB_HOURS = ALL_DAY;
+});
+
+await test("/review: chưa có từ thì báo; có từ Đã nhớ trong tuần thì làm sớm được", async () => {
+  resetLearning();
+  sqlite.exec("DELETE FROM quiz_questions; DELETE FROM quiz_sessions;");
+  assert.match(textOf(await command("/review")), /chưa có từ nào để ôn/);
+  remembered(seedWords(3), addLocalDays(isoWeekStart(todayVN), 6));
+  const out = await command("/review");
+  assert.ok(out.some((c) => c.method === "sendMessage" && /câu 1\/3/.test(c.payload.text)));
+  sqlite.exec("DELETE FROM quiz_questions; DELETE FROM quiz_sessions;");
+});
+
 await test("đầu tuần: tự nhắc chọn chủ đề (1 lần/tuần, bỏ qua nếu tuần đó đã chọn)", async () => {
   const api = cronApi();
   // 2027-01-11 là thứ Hai, tuần 2027-W02 chưa chọn chủ đề.
@@ -586,6 +743,7 @@ await test("🔊 Nghe: Workers AI đọc từ 2 lần + câu ví dụ, gửi tin
   const v = q<{ id: number; word: string; example_en: string }>(
     "SELECT id, word, example_en FROM vocabulary WHERE example_en <> '' AND is_active = 1 LIMIT 1",
   );
+  sqlite.exec("DELETE FROM audio_cache"); // phần ôn tuần (câu nghe) có thể đã lưu sẵn
   const before = aiCalls.length;
   const out = await press(`tts:v:${v.id}`);
   assert.equal(aiCalls.length, before + 1);

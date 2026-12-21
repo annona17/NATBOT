@@ -52,6 +52,12 @@ export interface ReviewItem {
   /** Số lần đã nhắc lại liên tiếp mà chưa phản hồi. */
   nag_count: number;
   saved_at: string | null;
+  /** Ngày địa phương tới lượt ôn tuần (src/quiz.ts); NULL = không cần ôn. */
+  check_due: string | null;
+  /** Số lần ôn tuần đúng liên tiếp. */
+  mastery: number;
+  /** 1 = sai lúc ôn tuần, cần học lại trước từ mới. */
+  relearn: number;
 }
 
 
@@ -287,6 +293,8 @@ export async function applyReviewResponse(
   itemId: number,
   response: "remembered" | "later",
   now: Date = new Date(),
+  /** Đã nhớ từ vựng: ngày tới lượt ôn tuần (Chủ nhật của tuần đó). */
+  checkDue: string | null = null,
 ): Promise<ReviewResult> {
   const item = await getReview(db, itemType, itemId);
   const stage = item?.stage ?? 0;
@@ -314,10 +322,12 @@ export async function applyReviewResponse(
          VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
          ON CONFLICT(item_type, item_id) DO UPDATE SET status = excluded.status, stage = excluded.stage,
            next_review_at = excluded.next_review_at, awaiting_since = NULL, nag_count = 0, saved_at = NULL,
+           check_due = CASE WHEN excluded.status = 'remembered' THEN ? ELSE review_items.check_due END,
+           relearn = CASE WHEN excluded.status = 'remembered' THEN 0 ELSE review_items.relearn END,
            times_remembered = review_items.times_remembered + excluded.times_remembered,
            times_forgot = review_items.times_forgot + excluded.times_forgot`,
       )
-      .bind(itemType, itemId, status, newStage, next, nowIso, nowIso, response === "remembered" ? 1 : 0, response === "later" ? 1 : 0),
+      .bind(itemType, itemId, status, newStage, next, nowIso, nowIso, response === "remembered" ? 1 : 0, response === "later" ? 1 : 0, checkDue),
     db
       .prepare(
         `UPDATE send_log SET response = ?, responded_at = ?
@@ -561,6 +571,18 @@ export async function getActiveVocab(db: D1Database): Promise<(Vocab & { next_re
        ORDER BY r.awaiting_since DESC, r.id DESC LIMIT 1`,
     )
     .first<Vocab & { next_review_at: string | null }>();
+}
+
+/** Từ trả lời sai lúc ôn tuần, chưa được gửi lại: học lại trước từ mới (sai sớm nhất trước). */
+export async function pickRelearnVocab(db: D1Database): Promise<Vocab | null> {
+  return db
+    .prepare(
+      `SELECT ${VOCAB_COLS} FROM review_items r JOIN vocabulary v ON v.id = r.item_id
+       WHERE r.item_type = 'vocab' AND r.status = 'learning' AND r.relearn = 1 AND r.awaiting_since IS NULL
+         AND v.is_active = 1
+       ORDER BY r.id LIMIT 1`,
+    )
+    .first<Vocab>();
 }
 
 // ------------------------------------------------------------------ thống kê (/stats)

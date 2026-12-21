@@ -35,6 +35,7 @@ import {
   statsText,
   type ShortType,
 } from "./format";
+import * as quiz from "./quiz";
 import * as repo from "./repo";
 import { withinHours } from "./scheduler";
 import { isoWeekLabel, localTime } from "./time";
@@ -52,6 +53,7 @@ const HELP = [
   "/add &lt;từ hoặc câu&gt; #chủ_đề — thêm vào kho cá nhân",
   "/more — học thêm ngoài kế hoạch ngày",
   "/settings — chỉnh số thành ngữ / câu dịch mỗi ngày và giờ nhắc lại",
+  "/review — ôn tập tuần (trắc nghiệm các từ đã nhớ; Chủ nhật 09:00 bot tự mời)",
   "/stats — xem tiến độ: hôm nay, tuần này, từ đang học, chuỗi ngày học",
   "",
   "📘 <b>Từ vựng học từng từ một</b>: bot gửi 1 từ rồi 🔔 nhắc lại mỗi giờ (07:00–22:00)",
@@ -132,6 +134,12 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
       ? topicText(week, current.topic, current.chosen, topics, "Chọn nhóm rồi chọn chủ đề:")
       : "Chưa có chủ đề nào. Hãy chạy đồng bộ nội dung trước.";
     await ctx.reply(text, { parse_mode: "HTML", reply_markup: topicKeyboard(topics, current?.topic.id ?? null) });
+  });
+
+  b.command("review", async (ctx) => {
+    if (!(await quiz.startOrContinue(env, ctx.api, ctx.chat.id))) {
+      await ctx.reply("Tuần này chưa có từ nào để ôn. Bấm ✅ Đã nhớ trên thẻ từ, từ đó sẽ vào lượt ôn Chủ nhật.");
+    }
   });
 
   b.command("vocab", async (ctx) => {
@@ -230,7 +238,10 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
     const type = TYPE_MAP[ctx.match[1] as ShortType];
     const id = Number(ctx.match[2]);
     const response = ctx.match[3] === "rem" ? "remembered" : "later";
-    const result = await repo.applyReviewResponse(env.DB, type, id, response);
+    // Từ vựng Đã nhớ: vào lượt ôn Chủ nhật của tuần này.
+    const today = localTime(new Date(), config.timezone).date;
+    const checkDue = type === "vocab" && response === "remembered" ? quiz.weekSunday(today) : null;
+    const result = await repo.applyReviewResponse(env.DB, type, id, response, new Date(), checkDue);
     const status =
       result.status === "remembered"
         ? "✅ Đã nhớ — không nhắc lại nữa"
@@ -268,6 +279,29 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
     // Cập nhật lại danh sách trong tin /saved.
     const { total, items } = await repo.listSaved(env.DB, SAVED_LIMIT);
     await ctx.editMessageText(savedText(total, items), { parse_mode: "HTML", reply_markup: savedKeyboard(items) });
+  });
+
+  // Ôn tập tuần: ▶️ Bắt đầu / Làm tiếp.
+  b.callbackQuery(/^qz:go:(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+    await ctx.editMessageReplyMarkup({ reply_markup: undefined });
+    if (!(await quiz.continueSessionById(env, ctx.api, ctx.chat!.id, Number(ctx.match[1])))) await ctx.reply("Không tìm thấy phiên ôn này.");
+  });
+
+  // Ôn tập tuần: chọn đáp án -> sửa tin thành kết quả, gửi câu tiếp (hoặc tổng kết).
+  b.callbackQuery(/^qa:(\d+):(\d+)$/, async (ctx) => {
+    const res = await quiz.answer(env, Number(ctx.match[1]), Number(ctx.match[2]));
+    if (res.status === "stale") return ctx.answerCallbackQuery("Câu này đã trả lời rồi");
+    await ctx.answerCallbackQuery(res.correct ? "✅ Đúng!" : "❌ Chưa đúng");
+    await ctx.editMessageText(res.text, { parse_mode: "HTML", reply_markup: res.keyboard });
+    const chatId = ctx.chat!.id;
+    if (res.finished) {
+      await ctx.reply(await quiz.summaryText(env, res.session), { parse_mode: "HTML" });
+      // Xong ôn tập: tiếp tục vòng từ vựng (từ sai được học lại trước).
+      if (withinHours(localTime(new Date(), config.timezone).minutes, config.vocabHours)) {
+        await replyDeliver(ctx, await deliverVocab(env, ctx.api, chatId, { trigger: "command" }), "từ vựng");
+      }
+    } else await quiz.sendCurrentQuestion(env, ctx.api, chatId, res.session);
   });
 
   // 🔊 Nghe: gửi tin thoại phát âm ngay dưới thẻ.

@@ -73,13 +73,22 @@ export async function synthesize(env: Env, text: string, voice: string): Promise
 }
 
 /** Gửi tin thoại phát âm cho mục này (dùng bản đã lưu nếu có). replyTo: trả lời ngay dưới thẻ. */
-export async function sendSpeech(env: Env, api: Api, chatId: number, type: SpeechType, id: number, replyTo?: number): Promise<void> {
+export async function sendSpeech(
+  env: Env,
+  api: Api,
+  chatId: number,
+  type: SpeechType,
+  id: number,
+  replyTo?: number,
+  /** Thay chú thích mặc định (vd câu hỏi nghe ở phần ôn tuần: không được lộ đáp án). */
+  caption?: string,
+): Promise<void> {
   const speech = await buildSpeech(env, type, id);
   if (!speech) throw new TtsError("Mục này không có nội dung tiếng Anh để đọc.");
   const voice = env.TTS_VOICE || DEFAULT_TTS_VOICE;
   const key = await sha256Hex(`${TTS_MODEL}|${voice}|${speech.text}`);
   const other = {
-    caption: speech.caption,
+    caption: caption ?? speech.caption,
     parse_mode: "HTML" as const,
     ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
   };

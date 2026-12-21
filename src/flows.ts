@@ -17,6 +17,7 @@ import {
   vocabCard,
   vocabKeyboard,
 } from "./format";
+import { lastFinished } from "./quiz";
 import * as repo from "./repo";
 import { addLocalDays, isoWeekLabel, isoWeekStart, localDayStartUtc, localTime, utcOffsetMinutes } from "./time";
 
@@ -88,6 +89,12 @@ export async function deliverVocab(env: Env, api: Api, chatId: number, opts: Del
     if (opts.onlyIfDue && (active.next_review_at === null || active.next_review_at > repo.isoNow(now))) return { status: "waiting" };
     const { next_review_at: _, ...word } = active;
     await sendCard(env, api, chatId, { type: "vocab", item: word }, opts, true);
+    return { status: "sent", isReview: true };
+  }
+  // Từ sai lúc ôn tuần được học lại trước từ mới.
+  const relearn = await repo.pickRelearnVocab(env.DB);
+  if (relearn) {
+    await sendCard(env, api, chatId, { type: "vocab", item: relearn }, opts, true);
     return { status: "sent", isReview: true };
   }
   const topic = await currentTopic(env, now);
@@ -276,6 +283,8 @@ export interface Stats {
   totals: repo.TotalStats;
   /** Từ đang học (chưa bấm Đã nhớ) và số lần đã nhắc lại; null nếu chưa có. */
   activeWord: { text: string; meaning_vi: string; reminders: number } | null;
+  /** Lần ôn tập tuần gần nhất đã xong. */
+  lastQuiz: { week: string; correct: number; total: number } | null;
   streak: { days: number; activeToday: boolean };
 }
 
@@ -322,6 +331,7 @@ export async function getStats(env: Env, now: Date = new Date()): Promise<Stats>
       repo.listActivityDates(env.DB, utcOffsetMinutes(now, tz)),
       repo.getWeekTopic(env.DB, week),
     ]);
+  const lastQuiz = await lastFinished(env.DB);
 
   return {
     today,
@@ -332,6 +342,7 @@ export async function getStats(env: Env, now: Date = new Date()): Promise<Stats>
     reviewedToday,
     weekStats,
     totals,
+    lastQuiz,
     activeWord: active
       ? { text: active.word, meaning_vi: active.meaning_vi, reminders: (await repo.getReview(env.DB, "vocab", active.id))?.nag_count ?? 0 }
       : null,

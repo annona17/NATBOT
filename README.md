@@ -92,6 +92,7 @@ npm run webhook -- https://nabot.<tên-tài-khoản>.workers.dev
 | `/translate` | gửi 1 câu tiếng Việt (ưu tiên mức 2–3); tin nhắn tiếp theo của bạn là bản dịch, Claude chấm điểm 0–10, chỉ lỗi thì / giới từ / collocation, gợi ý cách nói tự nhiên. Có nút Xem đáp án / Bỏ qua |
 | `/settings` | chỉnh số thành ngữ / câu dịch mỗi ngày và số giờ nhắc lại từ bằng nút ➖ ➕, hoặc gõ `/settings idiom 2`, `/settings drill 2`, `/settings remind 4` (0 = tắt), `/settings reset` |
 | `/more` | học thêm ngoài kế hoạch: từ đang học / 1 thành ngữ / 1 câu dịch |
+| `/review` | ôn tập tuần: trắc nghiệm các từ đã nhớ (Chủ nhật 09:00 bot tự mời; làm sớm hoặc làm tiếp bằng lệnh này) |
 | `/stats` | tiến độ: **hôm nay** (số từ mới và số lần nhắc lại; thành ngữ / câu dịch so với kế hoạch), **tuần này** (từ mới, số lần Đã nhớ, số câu đã dịch + điểm TB, chủ đề tuần), **tổng** (đang học, đã thuộc, yêu thích, tự thêm), **từ đang học** (số lần đã nhắc + nút xem lại) và 🔥 chuỗi ngày học liên tiếp. Ngày tính theo `TIMEZONE`; hôm nay chưa học thì chuỗi vẫn giữ đến hết ngày |
 | `/add <từ hoặc câu> #chủ_đề` | Claude điền phiên âm, nghĩa, ví dụ rồi lưu (source = user); có nút Hoàn tác |
 | ✅ Đã nhớ | thôi nhắc mục này (đã thuộc). Với từ vựng: bot gửi luôn từ mới (ngoài khung giờ từ vựng thì sáng hôm sau) |
@@ -112,7 +113,21 @@ Model Claude đặt ở `ANTHROPIC_MODEL` trong `wrangler.jsonc` (đang dùng `c
 - Bấm Đã nhớ thì gửi luôn từ mới. Không có giới hạn số từ mỗi ngày.
 - Chỉ gửi / nhắc trong `VOCAB_HOURS` (mặc định `07:00-22:00`, giờ `TIMEZONE`). Bấm Đã nhớ ngoài khung đó thì
   07:00 sáng hôm sau mới có từ mới. Gõ `/vocab` thì lúc nào cũng xem được từ đang học.
-- Đã nhớ là xong, bot không tự gửi lại (chưa có ôn giãn cách; ôn cuối tuần sẽ làm sau).
+- Đã nhớ thì từ vào lượt **ôn tập Chủ nhật** của tuần đó (xem dưới).
+
+### Ôn tập cuối tuần (`src/quiz.ts`)
+
+- **Chủ nhật 09:00** bot gửi tin 📝 *Ôn tập tuần* + nút ▶️ Bắt đầu; **20:00** chưa xong thì nhắc 1 lần.
+  `/review` để làm sớm (từ thứ Bảy) hoặc làm tiếp; làm dở thì lần sau tiếp tục từ câu đang dừng.
+- Ôn: từ Đã nhớ trong tuần + từ cũ tới hạn ôn lại (tối đa 5), tối đa 15 câu.
+- Mỗi từ 1 câu trắc nghiệm 4 phương án, xoay vòng 4 dạng: nghĩa → từ · từ → nghĩa · điền vào câu ví dụ ·
+  🔊 nghe → từ. Phương án nhiễu lấy cùng chủ đề con. Không đọc được âm thanh thì câu nghe đổi sang nghĩa → từ.
+- Bấm đáp án: tin được sửa thành kết quả (đáp án, câu ví dụ, 🔊), rồi sang câu sau; hết thì gửi tổng kết
+  (điểm, từ sai, từ thuộc hẳn, 🔥 chuỗi tuần ôn liên tiếp). `/stats` hiện điểm lần ôn gần nhất.
+- **Đúng**: hẹn ôn lại sau 4 tuần; đúng 3 lần liên tiếp = 🎓 thuộc hẳn, thôi ôn.
+  **Sai**: từ quay lại hàng học, được gửi lại **trước từ mới** và nhắc mỗi giờ tới khi Đã nhớ.
+- Trong lúc phiên ôn của tuần chưa xong, cron tạm dừng gửi / nhắc từ vựng.
+- Bảng: `quiz_sessions`, `quiz_questions`; cột `review_items.check_due / mastery / relearn` (migration 0005).
 
 ### Thành ngữ và câu dịch theo khung giờ
 

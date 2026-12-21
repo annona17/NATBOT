@@ -10,6 +10,7 @@ import { Api } from "grammy";
 import { type DailyPlan, type Env, loadConfig } from "./env";
 import { deliverDrill, deliverExpression, deliverVocab, getPlan } from "./flows";
 import { esc, topicKeyboard, topicLabel } from "./format";
+import { quizPending, runQuizSchedule } from "./quiz";
 import * as repo from "./repo";
 import type { PlanKey } from "./repo";
 import { dueSlot, isoWeekLabel, localTime } from "./time";
@@ -88,8 +89,9 @@ export async function runScheduled(env: Env, now: Date, api?: Api): Promise<Slot
 
   // Từ vựng (mỗi lần cron chạy, trong khung giờ từ vựng): nhắc lại từ đang học khi tới giờ,
   // hoặc gửi từ mới nếu từ trước đã bấm Đã nhớ.
-  const vocabSent: string[] = [];
-  if (withinHours(local.minutes, config.vocabHours)) {
+  // Chủ nhật: mở phiên ôn tập tuần / nhắc làm nốt. Phiên còn dở thì tạm dừng từ vựng.
+  const vocabSent: string[] = await runQuizSchedule(env, telegram, chatId, now);
+  if (withinHours(local.minutes, config.vocabHours) && !(await quizPending(env, now))) {
     const res = await deliverVocab(env, telegram, chatId, { trigger: "schedule", slot, force: true, now, onlyIfDue: true });
     if (res.status === "sent") vocabSent.push(res.isReview ? "reminder" : "vocab");
   }

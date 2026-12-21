@@ -322,6 +322,8 @@ export function statsText(s: Stats): string {
     `📝 Câu đã dịch: <b>${w.translations}</b>` + (w.avgScore !== null ? ` · điểm TB <b>${viNumber(w.avgScore)}</b>/10` : ""),
   );
 
+  if (s.lastQuiz) lines.push(`📝 Ôn tập tuần gần nhất (${esc(s.lastQuiz.week)}): <b>${s.lastQuiz.correct}/${s.lastQuiz.total}</b> đúng`);
+
   const t = s.totals;
   lines.push("", "<b>Tổng</b>");
   lines.push(`📚 Đang học: <b>${t.learning}</b> từ · 🎓 Đã thuộc: <b>${t.remembered}</b> từ`);
