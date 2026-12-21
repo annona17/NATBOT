@@ -203,19 +203,30 @@ await test("người lạ bị bỏ qua", async () => {
   assert.equal(out.length, 0);
 });
 
-await test("/topic hiện 4 chủ đề, bấm chọn thì lưu cho tuần này", async () => {
+await test("/topic hiện các nhóm; mở nhóm ra chủ đề con (theo PDF TOEIC), bấm chọn thì lưu cho tuần này", async () => {
   const out = await command("/topic");
   const msg = out.find((c) => c.method === "sendMessage")!;
-  assert.equal(buttons(msg).length, 4);
+  const groups = q<{ n: number }>("SELECT COUNT(*) AS n FROM topics WHERE parent_id IS NULL AND is_active = 1").n;
+  assert.ok(groups >= 10, "đủ các nhóm");
+  assert.equal(buttons(msg).length, groups);
   assert.match(msg.payload.text, /mặc định, chưa chọn/);
-  const wp = q<{ id: number }>("SELECT id FROM topics WHERE key = 'workplace_tech'");
-  const after = await press(`topic:${wp.id}`);
-  assert.ok(after.some((c) => c.method === "editMessageText" && /Công sở/.test(c.payload.text)));
+  assert.ok(q<{ n: number }>("SELECT COUNT(*) AS n FROM topics WHERE parent_id IS NOT NULL").n >= 44, "mỗi nhóm PDF là 1 chủ đề");
+  // Từ vựng không còn dồn vào vài chủ đề lớn: mỗi nhóm trong PDF có từ riêng.
+  assert.equal(q<{ n: number }>("SELECT COUNT(*) AS n FROM vocabulary v JOIN topics t ON t.id = v.topic_id WHERE t.key = 'contracts'").n, 18);
+  const tech = q<{ id: number }>("SELECT id FROM topics WHERE key = 'tech'");
+  const sw = q<{ id: number }>("SELECT id FROM topics WHERE key = 'software'");
+  const opened = await press(`tg:${tech.id}`);
+  const markup = opened.find((c) => c.method === "editMessageReplyMarkup")!;
+  const sub = markup.payload.reply_markup.inline_keyboard.flat().map((b: { callback_data: string }) => b.callback_data);
+  assert.ok(sub.includes(`topic:${sw.id}`));
+  assert.equal(sub.at(-1), "tg:0");
+  const after = await press(`topic:${sw.id}`);
+  assert.ok(after.some((c) => c.method === "editMessageText" && /Công nghệ › Phần mềm/.test(c.payload.text)));
   assert.equal(q<{ n: number }>("SELECT COUNT(*) AS n FROM topic_weeks").n, 1);
 });
 
 await test("bấm lại chủ đề đang chọn: không báo lỗi, chỉ tắt vòng xoay của nút", async () => {
-  const wp = q<{ id: number }>("SELECT id FROM topics WHERE key = 'workplace_tech'");
+  const wp = q<{ id: number }>("SELECT id FROM topics WHERE key = 'software'");
   failNextEdit = "Bad Request: message is not modified: specified new message content and reply markup are exactly the same";
   const out = await press(`topic:${wp.id}`);
   assert.equal(failNextEdit, null, "Telegram giả đã từ chối lần sửa tin");
@@ -229,7 +240,7 @@ await test("/vocab gửi từng từ đúng chủ đề tuần, đủ 3 từ (m�
     const out = await command("/vocab");
     const msg = out.find((c) => c.method === "sendMessage")!;
     assert.match(msg.payload.text, /📘/);
-    assert.match(msg.payload.text, /#Workplace_Tech/);
+    assert.match(msg.payload.text, /#Software/);
     const btn = buttons(msg);
     assert.ok(btn.some((b) => /^rv:v:\d+:rem$/.test(b)));
     sentVocabIds.push(Number(btn[0].split(":")[2]));
@@ -424,7 +435,7 @@ await test("cron dùng kế hoạch tự đặt", async () => {
   fakeTelegram(api);
   await command("/settings vocab 5");
   await command("/settings drill 0");
-  const date = "2026-12-21";
+  const date = "2027-02-16"; // ngày cố định, không trùng hôm nay (các test lệnh khác gửi mục vào hôm nay)
   for (const t of ["01:00", "04:30", "07:00", "10:30", "14:00"]) await runScheduled(env, new Date(`${date}T${t}:00Z`), api);
   const n = (type: string) =>
     q<{ n: number }>("SELECT COUNT(*) AS n FROM send_log WHERE local_date=? AND item_type=? AND is_review=0", date, type).n;
@@ -485,7 +496,7 @@ await test("/stats: tiến độ hôm nay, tuần này (giờ địa phương) v
   assert.match(text, /💬 Thành ngữ: <b>1\/2<\/b>\n/);
   assert.match(text, /📝 Câu dịch: <b>0\/1<\/b>\n/);
   assert.match(text, /🔁 Đã ôn: <b>1<\/b> từ/);
-  assert.match(text, /Tuần này<\/b> \(\d{4}-W\d{2} · Công sở/);
+  assert.match(text, /Tuần này<\/b> \(\d{4}-W\d{2} · Phần mềm/);
   assert.match(text, /📘 Từ mới: <b>2<\/b>\n/);
   assert.match(text, /✅ Đã nhớ: <b>1<\/b> · 🔁 Ôn lại sau: <b>1<\/b>/);
   assert.match(text, /📝 Câu đã dịch: <b>3<\/b> · điểm TB <b>7<\/b>\/10/);
@@ -669,14 +680,14 @@ await test("đầu tuần: tự nhắc chọn chủ đề (1 lần/tuần, bỏ 
   const prompt = calls.slice(start).find((c) => c.method === "sendMessage" && /Tuần mới/.test(c.payload.text))!;
   assert.match(prompt.payload.text, /Tuần mới 2027-W02/);
   assert.match(prompt.payload.text, /Không chọn thì bot dùng tiếp chủ đề <b>/);
-  assert.equal(buttons(prompt).length, 4);
-  assert.ok(buttons(prompt).every((b) => /^topic:\d+$/.test(b)));
+  assert.equal(buttons(prompt).length, q<{ n: number }>("SELECT COUNT(*) AS n FROM topics WHERE parent_id IS NULL").n);
+  assert.ok(buttons(prompt).every((b) => /^(topic|tg):\d+$/.test(b)));
   // Khung sau cùng tuần: không nhắc lại.
   start = calls.length;
   assert.equal((await runScheduled(env, vn("2027-01-11", "11:30"), api)).topicPrompt, false);
   assert.ok(!calls.slice(start).some((c) => /Tuần mới/.test(c.payload.text ?? "")));
   // Tuần đã chọn chủ đề từ trước thì không nhắc.
-  const wp = q<{ id: number }>("SELECT id FROM topics WHERE key = 'workplace_tech'").id;
+  const wp = q<{ id: number }>("SELECT id FROM topics WHERE key = 'software'").id;
   sqlite.prepare("INSERT INTO topic_weeks (week_label, topic_id) VALUES ('2027-W03', ?)").run(wp);
   assert.equal((await runScheduled(env, vn("2027-01-18", "08:00"), api)).topicPrompt, false);
   // Lỡ sáng thứ Hai (cron lỗi) thì khung chạy kế tiếp trong tuần sẽ nhắc.

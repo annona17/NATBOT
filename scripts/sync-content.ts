@@ -116,6 +116,7 @@ interface TopicDef {
   name?: string;
   name_vi?: string;
   description?: string;
+  topics?: TopicDef[]; // chủ đề con (chỉ ở cấp nhóm)
 }
 
 function buildSql(runId: string): { sql: string; summary: string[] } {
@@ -123,20 +124,29 @@ function buildSql(runId: string): { sql: string; summary: string[] } {
   const summary: string[] = [];
   const now = sql(runId);
 
-  // ---- chủ đề
-  const topicsDoc = parseYaml(readFileSync(join(CONTENT, "topics.yaml"), "utf8")) as { topics?: TopicDef[] };
-  const topics = topicsDoc.topics ?? [];
-  const topicKeys = new Set(topics.map((t) => t.key));
-  topics.forEach((t, i) => {
+  // ---- chủ đề: nhóm trước, chủ đề con sau (parent_id trỏ về nhóm)
+  const topicsDoc = parseYaml(readFileSync(join(CONTENT, "topics.yaml"), "utf8")) as { groups?: TopicDef[] };
+  const groups = topicsDoc.groups ?? [];
+  const flat: { t: TopicDef; parent: string | null }[] = [];
+  for (const g of groups) {
+    flat.push({ t: g, parent: null });
+    for (const c of g.topics ?? []) flat.push({ t: c, parent: g.key });
+  }
+  const topicKeys = new Set<string>();
+  flat.forEach(({ t, parent }, i) => {
+    if (topicKeys.has(t.key)) warnings.push(`topics.yaml: trùng key '${t.key}'`);
+    topicKeys.add(t.key);
+    const parentId = parent ? `(SELECT id FROM topics WHERE key = ${sql(parent)})` : "NULL";
     out.push(
-      `INSERT INTO topics (key, name, name_vi, description, sort_order, is_active, sync_run) VALUES (` +
-        [sql(t.key), sql(t.name ?? t.key), sql(t.name_vi ?? ""), sql(t.description ?? ""), sql(i), "1", now].join(", ") +
+      `INSERT INTO topics (key, name, name_vi, description, sort_order, parent_id, is_active, sync_run) VALUES (` +
+        [sql(t.key), sql(t.name ?? t.key), sql(t.name_vi ?? ""), sql(t.description ?? ""), sql(i), parentId, "1", now].join(", ") +
         `) ON CONFLICT(key) DO UPDATE SET name = excluded.name, name_vi = excluded.name_vi, ` +
-        `description = excluded.description, sort_order = excluded.sort_order, is_active = 1, sync_run = excluded.sync_run;`,
+        `description = excluded.description, sort_order = excluded.sort_order, parent_id = excluded.parent_id, ` +
+        `is_active = 1, sync_run = excluded.sync_run;`,
     );
   });
   out.push(`UPDATE topics SET is_active = 0 WHERE sync_run IS NOT ${now};`);
-  summary.push(`Chủ đề: ${topics.length}`);
+  summary.push(`Chủ đề: ${groups.length} nhóm, ${flat.length - groups.length} chủ đề con`);
 
   // ---- nội dung
   for (const spec of SPECS) {

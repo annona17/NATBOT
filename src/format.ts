@@ -110,10 +110,37 @@ export function favOnlyKeyboard(type: ShortType, id: number, isFavorite: boolean
   return new InlineKeyboard().text(favLabel(isFavorite), `fav:${type}:${id}`).text("🔊 Nghe", `tts:${type}:${id}`);
 }
 
-export function topicKeyboard(topics: Topic[], currentId: number | null): InlineKeyboard {
+/** Tên hiển thị của chủ đề, kèm nhóm nếu là chủ đề con: "Tài chính › Thuế". */
+export function topicLabel(topic: Topic, topics: Topic[]): string {
+  const name = topic.name_vi || topic.name;
+  const group = topic.parent_id !== null ? topics.find((t) => t.id === topic.parent_id) : undefined;
+  return group ? `${group.name_vi || group.name} › ${name}` : name;
+}
+
+/**
+ * Bàn phím chọn chủ đề, 2 cấp. groupId = null: danh sách nhóm (nhóm có chủ đề con thì mở ra
+ * bằng tg:<id>, nhóm không có thì chọn luôn). groupId = id nhóm: các chủ đề con của nhóm đó.
+ * ✅ đánh dấu chủ đề đang chọn và nhóm chứa nó.
+ */
+export function topicKeyboard(topics: Topic[], currentId: number | null, groupId: number | null = null): InlineKeyboard {
   const kb = new InlineKeyboard();
-  for (const t of topics) {
-    kb.text(`${t.id === currentId ? "✅ " : ""}${t.name_vi || t.name}`, `topic:${t.id}`).row();
+  const current = topics.find((t) => t.id === currentId);
+  const currentGroup = current ? (current.parent_id ?? current.id) : null;
+  const mark = (on: boolean, text: string) => `${on ? "✅ " : ""}${text}`;
+  const items =
+    groupId === null
+      ? topics.filter((t) => t.parent_id === null)
+      : topics.filter((t) => t.parent_id === groupId);
+  items.forEach((t, i) => {
+    const hasChildren = groupId === null && topics.some((c) => c.parent_id === t.id);
+    const name = t.name_vi || t.name;
+    if (hasChildren) kb.text(mark(t.id === currentGroup, `${name} ›`), `tg:${t.id}`);
+    else kb.text(mark(t.id === currentId, name), `topic:${t.id}`);
+    if (i % 2 === 1) kb.row();
+  });
+  if (groupId !== null) {
+    if (items.length % 2 === 1) kb.row();
+    kb.text("◀ Các nhóm", "tg:0");
   }
   return kb;
 }

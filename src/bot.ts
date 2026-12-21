@@ -20,6 +20,7 @@ import {
   expressionCard,
   favOnlyKeyboard,
   topicKeyboard,
+  topicLabel,
   vocabCard,
   vocabKeyboard,
   expressionKeyboard,
@@ -113,13 +114,21 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
 
   b.command(["start", "help"], (ctx) => ctx.reply(HELP, { parse_mode: "HTML" }));
 
+  /** Nội dung tin /topic: chủ đề tuần hiện tại (kèm nhóm) và lời mời chọn. */
+  function topicText(week: string, topic: repo.Topic, chosen: boolean, topics: repo.Topic[], tail: string): string {
+    return (
+      `Chủ đề tuần ${week}: <b>${esc(topicLabel(topic, topics))}</b>` +
+      (chosen ? "" : " <i>(mặc định, chưa chọn)</i>") +
+      (topic.description ? `\n${esc(topic.description)}` : "") +
+      `\n\n${tail}`
+    );
+  }
+
   b.command("topic", async (ctx) => {
     const week = weekLabel();
     const [current, topics] = await Promise.all([repo.getWeekTopic(env.DB, week), repo.listTopics(env.DB)]);
     const text = current
-      ? `Chủ đề tuần ${week}: <b>${esc(current.topic.name_vi || current.topic.name)}</b>` +
-        (current.chosen ? "" : " <i>(mặc định, chưa chọn)</i>") +
-        `\n${esc(current.topic.description)}\n\nChọn chủ đề khác:`
+      ? topicText(week, current.topic, current.chosen, topics, "Chọn nhóm rồi chọn chủ đề:")
       : "Chưa có chủ đề nào. Hãy chạy đồng bộ nội dung trước.";
     await ctx.reply(text, { parse_mode: "HTML", reply_markup: topicKeyboard(topics, current?.topic.id ?? null) });
   });
@@ -197,17 +206,25 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
 
   // ---------------------------------------------------------------- nút bấm
 
+  // Mở một nhóm chủ đề (tg:<id>) hoặc quay về danh sách nhóm (tg:0): chỉ đổi bàn phím.
+  b.callbackQuery(/^tg:(\d+)$/, async (ctx) => {
+    const groupId = Number(ctx.match[1]) || null;
+    const [current, topics] = await Promise.all([repo.getWeekTopic(env.DB, weekLabel()), repo.listTopics(env.DB)]);
+    await ctx.editMessageReplyMarkup({ reply_markup: topicKeyboard(topics, current?.topic.id ?? null, groupId) });
+    await ctx.answerCallbackQuery();
+  });
+
   b.callbackQuery(/^topic:(\d+)$/, async (ctx) => {
     const topic = await repo.getTopic(env.DB, Number(ctx.match[1]));
     if (!topic) return ctx.answerCallbackQuery("Không tìm thấy chủ đề");
     const week = weekLabel();
     await repo.setWeekTopic(env.DB, week, topic.id);
     const topics = await repo.listTopics(env.DB);
-    await ctx.editMessageText(
-      `Chủ đề tuần ${week}: <b>${esc(topic.name_vi || topic.name)}</b>\n${esc(topic.description)}\n\nĐổi chủ đề:`,
-      { parse_mode: "HTML", reply_markup: topicKeyboard(topics, topic.id) },
-    );
-    await ctx.answerCallbackQuery(`Đã chọn: ${topic.name_vi || topic.name}`);
+    await ctx.editMessageText(topicText(week, topic, true, topics, "Đổi chủ đề:"), {
+      parse_mode: "HTML",
+      reply_markup: topicKeyboard(topics, topic.id, topic.parent_id),
+    });
+    await ctx.answerCallbackQuery(`Đã chọn: ${topicLabel(topic, topics)}`);
   });
 
   b.callbackQuery(/^rv:(v|e):(\d+):(rem|later)$/, async (ctx) => {

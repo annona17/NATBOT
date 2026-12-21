@@ -9,7 +9,7 @@
 import { Api } from "grammy";
 import { type DailyPlan, type Env, loadConfig } from "./env";
 import { deliverDrill, deliverDue, deliverExpression, deliverVocab, getPlan } from "./flows";
-import { esc, topicKeyboard } from "./format";
+import { esc, topicKeyboard, topicLabel } from "./format";
 import * as repo from "./repo";
 import type { PlanKey } from "./repo";
 import { dueSlot, isoWeekLabel, localTime } from "./time";
@@ -66,7 +66,7 @@ async function promptWeekTopic(env: Env, api: Api, chatId: number, localDate: st
   const topics = await repo.listTopics(env.DB);
   if (!topics.length) return false;
   const lines = [`📅 <b>Tuần mới ${esc(week)}</b> — chọn chủ đề cho tuần này nhé!`];
-  if (current) lines.push(`Không chọn thì bot dùng tiếp chủ đề <b>${esc(current.topic.name_vi || current.topic.name)}</b>.`);
+  if (current) lines.push(`Không chọn thì bot dùng tiếp chủ đề <b>${esc(topicLabel(current.topic, topics))}</b>.`);
   await api.sendMessage(chatId, lines.join("\n"), {
     parse_mode: "HTML",
     reply_markup: topicKeyboard(topics, current?.topic.id ?? null),

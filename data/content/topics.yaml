@@ -1,20 +1,111 @@
-# Danh sách chủ đề tuần. "key" dùng trong cột topic của các file CSV — đừng đổi key
-# sau khi đã dùng (đổi name/description thoải mái).
-topics:
-  - key: workplace_tech
-    name: Workplace & Tech
-    name_vi: Công sở & Công nghệ
-    description: Từ vựng văn phòng, phần mềm, dự án, tuyển dụng, tài chính doanh nghiệp.
+# Chủ đề tuần, 2 cấp: nhóm (groups) -> chủ đề con (topics).
+# - Chủ đề con lấy theo từng nhóm của file PDF "600+ từ vựng TOEIC" (docs/), mỗi nhóm một chủ đề.
+# - Nhóm không có chủ đề con (vd Họp hành & Giao tiếp, Thành ngữ) thì chọn thẳng nhóm.
+# - Cột topic trong CSV ghi key của chủ đề con HOẶC key của nhóm (thành ngữ, câu dịch thường
+#   chỉ ghi theo nhóm). Tuần chọn chủ đề con nào thì bot ưu tiên mục đúng chủ đề đó, rồi tới
+#   mục cùng nhóm, cuối cùng mới lấy ngẫu nhiên.
+# "key" dùng trong CSV — đừng đổi key sau khi đã dùng (đổi name/description thoải mái).
+groups:
+  - key: business
+    name: Business & Office
+    name_vi: Kinh doanh & Văn phòng
+    topics:
+      - { key: contracts, name: Contracts, name_vi: Hợp đồng }
+      - { key: marketing, name: Marketing, name_vi: Tiếp thị }
+      - { key: warranties, name: Warranties, name_vi: Bảo hành }
+      - { key: business_planning, name: Business planning, name_vi: Kế hoạch kinh doanh }
+      - { key: conferences, name: Conferences, name_vi: Hội nghị }
+      - { key: office_technology, name: Office technology, name_vi: Công nghệ văn phòng }
+      - { key: office_procedures, name: Office procedures, name_vi: Thủ tục văn phòng }
+      - { key: correspondences, name: Correspondences, name_vi: Thư tín }
+      - { key: property_departments, name: Property and departments, name_vi: Tài sản và phòng ban }
+      - { key: product_development, name: Product development, name_vi: Phát triển sản phẩm }
+      - { key: quality_control, name: Quality control, name_vi: Quản trị chất lượng }
+      - { key: renting_leasing, name: Renting and leasing, name_vi: Thuê & cho thuê }
+
+  - key: tech
+    name: Technology
+    name_vi: Công nghệ
+    topics:
+      - { key: computers, name: Computers, name_vi: Máy tính }
+      - { key: electronics, name: Electronics, name_vi: Điện tử }
+      - { key: software, name: Software, name_vi: Phần mềm }
+      - { key: project_management, name: Project management, name_vi: Quản lý dự án }
+
+  - key: hr
+    name: Jobs & Careers
+    name_vi: Nhân sự & Nghề nghiệp
+    topics:
+      - { key: job_recruiting, name: Job advertising and recruiting, name_vi: Mô tả công việc và tuyển dụng }
+      - { key: applying_interviewing, name: Applying and interviewing, name_vi: Ứng tuyển và phỏng vấn }
+      - { key: hiring_training, name: Hiring and training, name_vi: Tuyển dụng và đào tạo }
+      - { key: salaries_benefits, name: Salaries and benefits, name_vi: Lương và phúc lợi }
+      - { key: career, name: Career, name_vi: Nghề nghiệp }
+
+  - key: trade
+    name: Buying & Goods
+    name_vi: Mua bán & Hàng hóa
+    topics:
+      - { key: shopping, name: Shopping, name_vi: Mua sắm }
+      - { key: ordering_supplies, name: Ordering supplies, name_vi: Đặt hàng nhà cung cấp }
+      - { key: shipping, name: Shipping, name_vi: Vận chuyển }
+      - { key: invoices, name: Invoices, name_vi: Hóa đơn }
+      - { key: inventory, name: Inventory, name_vi: Hàng hóa }
+
+  - key: finance
+    name: Finance
+    name_vi: Tài chính
+    topics:
+      - { key: banking, name: Banking, name_vi: Ngân hàng }
+      - { key: accounting, name: Accounting, name_vi: Kế toán }
+      - { key: investments, name: Investments, name_vi: Đầu tư }
+      - { key: financial_statements, name: Financial statements, name_vi: Báo cáo tài chính }
+      - { key: taxes, name: Taxes, name_vi: Thuế }
+
+  - key: food
+    name: Food & Dining
+    name_vi: Ăn uống
+    topics:
+      - { key: eating_out, name: Eating out, name_vi: Đi ăn ngoài }
+      - { key: ordering_lunch, name: Ordering lunch, name_vi: Đặt bữa trưa }
+
+  - key: travel
+    name: Travel
+    name_vi: Du lịch & Đi lại
+    topics:
+      - { key: general_travel, name: General travel, name_vi: Du lịch }
+      - { key: airlines, name: Airlines, name_vi: Hàng không }
+      - { key: hotels, name: Hotels, name_vi: Khách sạn }
+      - { key: traffic, name: Traffic, name_vi: Giao thông }
+
+  - key: entertainment
+    name: Entertainment & Media
+    name_vi: Giải trí & Truyền thông
+    topics:
+      - { key: events, name: Events, name_vi: Sự kiện }
+      - { key: movies, name: Movies, name_vi: Phim ảnh }
+      - { key: music, name: Music, name_vi: Âm nhạc }
+      - { key: museums, name: Museums, name_vi: Bảo tàng }
+      - { key: media, name: Media, name_vi: Truyền thông }
+
+  - key: health
+    name: Health
+    name_vi: Sức khỏe
+    topics:
+      - { key: hospitals, name: Hospitals, name_vi: Bệnh viện }
+      - { key: pharmacy, name: Pharmacy, name_vi: Hiệu thuốc }
+
+  - key: society
+    name: Life & Society
+    name_vi: Cảm xúc & Xã hội
+    topics:
+      - { key: emotion, name: Emotion, name_vi: Cảm xúc }
+      - { key: politics, name: Politics, name_vi: Chính trị }
 
   - key: meetings_communication
     name: Meetings & Communication
     name_vi: Họp hành & Giao tiếp
-    description: Họp, email, thuyết trình, phỏng vấn, trao đổi với đồng nghiệp/khách hàng.
-
-  - key: everyday_travel
-    name: Everyday & Travel
-    name_vi: Đời sống & Du lịch
-    description: Mua sắm, ăn uống, khách sạn, đi lại, sức khỏe, giải trí.
+    description: Họp, email, thuyết trình, điện thoại, kết bạn, trao đổi với đồng nghiệp/khách hàng.
 
   - key: idioms_expressions
     name: Idioms & Expressions

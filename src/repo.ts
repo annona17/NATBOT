@@ -8,6 +8,7 @@ export interface Topic {
   name: string;
   name_vi: string;
   description: string;
+  parent_id: number | null; // nhóm chứa chủ đề này; NULL = chính nó là nhóm
 }
 
 export interface Vocab {
@@ -73,7 +74,7 @@ export function normalizeKey(text: string): string {
 
 export async function listTopics(db: D1Database): Promise<Topic[]> {
   const { results } = await db
-    .prepare("SELECT id, key, name, name_vi, description FROM topics WHERE is_active = 1 ORDER BY sort_order")
+    .prepare("SELECT id, key, name, name_vi, description, parent_id FROM topics WHERE is_active = 1 ORDER BY sort_order")
     .all<Topic>();
   return results;
 }
@@ -82,7 +83,7 @@ export async function listTopics(db: D1Database): Promise<Topic[]> {
 export async function getWeekTopic(db: D1Database, weekLabel: string): Promise<{ topic: Topic; chosen: boolean } | null> {
   const chosen = await db
     .prepare(
-      `SELECT t.id, t.key, t.name, t.name_vi, t.description FROM topic_weeks w
+      `SELECT t.id, t.key, t.name, t.name_vi, t.description, t.parent_id FROM topic_weeks w
        JOIN topics t ON t.id = w.topic_id WHERE w.week_label = ? AND t.is_active = 1`,
     )
     .bind(weekLabel)
@@ -90,13 +91,13 @@ export async function getWeekTopic(db: D1Database, weekLabel: string): Promise<{
   if (chosen) return { topic: chosen, chosen: true };
   const last = await db
     .prepare(
-      `SELECT t.id, t.key, t.name, t.name_vi, t.description FROM topic_weeks w
+      `SELECT t.id, t.key, t.name, t.name_vi, t.description, t.parent_id FROM topic_weeks w
        JOIN topics t ON t.id = w.topic_id WHERE t.is_active = 1 ORDER BY w.week_label DESC LIMIT 1`,
     )
     .first<Topic>();
   if (last) return { topic: last, chosen: false };
   const first = await db
-    .prepare("SELECT id, key, name, name_vi, description FROM topics WHERE is_active = 1 ORDER BY sort_order LIMIT 1")
+    .prepare("SELECT id, key, name, name_vi, description, parent_id FROM topics WHERE is_active = 1 ORDER BY sort_order LIMIT 1")
     .first<Topic>();
   return first ? { topic: first, chosen: false } : null;
 }
@@ -113,10 +114,27 @@ export async function setWeekTopic(db: D1Database, weekLabel: string, topicId: n
 }
 
 export async function getTopic(db: D1Database, id: number): Promise<Topic | null> {
-  return db.prepare("SELECT id, key, name, name_vi, description FROM topics WHERE id = ?").bind(id).first<Topic>();
+  return db.prepare("SELECT id, key, name, name_vi, description, parent_id FROM topics WHERE id = ?").bind(id).first<Topic>();
 }
 
 // ------------------------------------------------------------------ chọn mục để gửi
+
+/**
+ * Điều kiện "cùng nhóm" với chủ đề tuần (bind topicId 2 lần): mục gắn vào nhóm của chủ đề
+ * hoặc vào bất kỳ chủ đề con nào trong nhóm đó.
+ */
+function sameGroup(alias: string): string {
+  const group = "(SELECT COALESCE(parent_id, id) FROM topics WHERE id = ?)";
+  return `${alias}.topic_id IN (SELECT id FROM topics WHERE id = ${group} OR parent_id = ${group})`;
+}
+
+/** Ưu tiên đúng chủ đề tuần, rồi cùng nhóm; không có thì trả null để bên gọi lấy ngẫu nhiên. */
+async function firstInTopic<T>(db: D1Database, base: string, order: string, alias: string, topicId: number | null): Promise<T | null> {
+  if (topicId === null) return null;
+  const exact = await db.prepare(`${base} AND ${alias}.topic_id = ? ${order}`).bind(topicId).first<T>();
+  if (exact) return exact;
+  return db.prepare(`${base} AND ${sameGroup(alias)} ${order}`).bind(topicId, topicId).first<T>();
+}
 
 const VOCAB_COLS = "v.id, v.topic_id, v.word, v.ipa, v.pos, v.meaning_vi, v.usage_note, v.example_en, v.example_vi, v.category, v.source";
 const EXPR_COLS = "e.id, e.topic_id, e.phrase, e.kind, e.tone, e.meaning_vi, e.usage_note, e.example_en, e.example_vi, e.source";
@@ -139,10 +157,8 @@ export async function pickNewVocab(db: D1Database, topicId: number | null): Prom
     WHERE v.is_active = 1
       AND NOT EXISTS (SELECT 1 FROM review_items r WHERE r.item_type = 'vocab' AND r.item_id = v.id)`;
   const order = "ORDER BY (v.source = 'user') DESC, (v.example_en <> '') DESC, RANDOM() LIMIT 1";
-  if (topicId !== null) {
-    const inTopic = await db.prepare(`${base} AND v.topic_id = ? ${order}`).bind(topicId).first<Vocab>();
-    if (inTopic) return inTopic;
-  }
+  const inTopic = await firstInTopic<Vocab>(db, base, order, "v", topicId);
+  if (inTopic) return inTopic;
   return db.prepare(`${base} ${order}`).first<Vocab>();
 }
 
@@ -163,10 +179,8 @@ export async function pickExpression(db: D1Database, topicId: number | null): Pr
   const unsent = `SELECT ${EXPR_COLS} FROM expressions e
     WHERE e.is_active = 1
       AND NOT EXISTS (SELECT 1 FROM review_items r WHERE r.item_type = 'expression' AND r.item_id = e.id)`;
-  if (topicId !== null) {
-    const inTopic = await db.prepare(`${unsent} AND e.topic_id = ? ORDER BY RANDOM() LIMIT 1`).bind(topicId).first<Expression>();
-    if (inTopic) return inTopic;
-  }
+  const inTopic = await firstInTopic<Expression>(db, unsent, "ORDER BY RANDOM() LIMIT 1", "e", topicId);
+  if (inTopic) return inTopic;
   const any = await db.prepare(`${unsent} ORDER BY RANDOM() LIMIT 1`).first<Expression>();
   if (any) return any;
   return db
@@ -699,10 +713,8 @@ export async function pickDrill(db: D1Database, topicId: number | null): Promise
     WHERE d.is_active = 1
       AND NOT EXISTS (SELECT 1 FROM review_items r WHERE r.item_type = 'drill' AND r.item_id = d.id)`;
   const order = "ORDER BY (d.level >= 2) DESC, RANDOM() LIMIT 1";
-  if (topicId !== null) {
-    const inTopic = await db.prepare(`${unsent} AND d.topic_id = ? ${order}`).bind(topicId).first<Drill>();
-    if (inTopic) return inTopic;
-  }
+  const inTopic = await firstInTopic<Drill>(db, unsent, order, "d", topicId);
+  if (inTopic) return inTopic;
   const any = await db.prepare(`${unsent} ${order}`).first<Drill>();
   if (any) return any;
   return db

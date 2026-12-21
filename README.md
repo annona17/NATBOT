@@ -9,7 +9,7 @@ Cron Trigger mỗi 30 phút kiểm tra khung giờ để gửi tin.
 
 ```
 data/content/            NỘI DUNG TĨNH — sửa bằng Excel / trình soạn thảo
-  topics.yaml              danh sách chủ đề tuần
+  topics.yaml              chủ đề tuần, 2 cấp: nhóm -> chủ đề con (mỗi nhóm của PDF TOEIC là 1 chủ đề)
   vocabulary/*.csv         từ vựng            (khóa: cột word)
   expressions/*.csv        thành ngữ, câu hay (khóa: cột phrase)
   drills/*.csv             câu luyện dịch     (khóa: cột source_vi)
@@ -24,7 +24,9 @@ wrangler.jsonc           cấu hình Worker, D1, cron, biến môi trường
 ## Nội dung
 
 - Mỗi thư mục có thể có nhiều file CSV; thêm file mới là được.
-- Cột `topic` phải là một `key` trong `topics.yaml`.
+- Cột `topic` phải là một `key` trong `topics.yaml`: key của chủ đề con, hoặc key của nhóm
+  (thành ngữ, câu dịch thường chỉ gắn theo nhóm). Bot ưu tiên mục đúng chủ đề tuần, rồi mục
+  cùng nhóm, cuối cùng mới lấy ngẫu nhiên.
 - Sửa xong chạy `npm run sync:remote`. Tiến độ học **không** mất: dòng bị xóa khỏi CSV chỉ bị ẩn;
   mục bạn thêm qua `/add` không bị ghi đè; trùng khóa giữa các file thì gộp, ưu tiên dòng đầy đủ hơn.
 - Lưu bằng **CSV UTF-8** khi sửa trong Excel để giữ tiếng Việt.
@@ -84,7 +86,7 @@ npm run webhook -- https://nabot.<tên-tài-khoản>.workers.dev
 
 | Lệnh / nút | Việc |
 |---|---|
-| `/topic` | xem / chọn chủ đề tuần (lưu theo tuần ISO, tuần mới chưa chọn thì dùng chủ đề gần nhất) |
+| `/topic` | xem / chọn chủ đề tuần: bấm nhóm (vd Tài chính ›) rồi chọn chủ đề con (vd Thuế). Lưu theo tuần ISO, tuần mới chưa chọn thì dùng chủ đề gần nhất |
 | `/vocab` | gửi 1 từ: từ đến hạn ôn trước, rồi từ mới theo chủ đề tuần. Đủ kế hoạch ngày thì hỏi học thêm |
 | `/idiom` | gửi 1 thành ngữ / câu hay chưa gửi, ưu tiên chủ đề tuần |
 | `/translate` | gửi 1 câu tiếng Việt (ưu tiên mức 2–3); tin nhắn tiếp theo của bạn là bản dịch, Claude chấm điểm 0–10, chỉ lỗi thì / giới từ / collocation, gợi ý cách nói tự nhiên. Có nút Xem đáp án / Bỏ qua |
