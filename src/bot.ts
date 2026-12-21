@@ -19,6 +19,7 @@ import {
   esc,
   expressionCard,
   favOnlyKeyboard,
+  hoursLabel,
   topicKeyboard,
   topicLabel,
   vocabCard,
@@ -35,6 +36,7 @@ import {
   type ShortType,
 } from "./format";
 import * as repo from "./repo";
+import { withinHours } from "./scheduler";
 import { isoWeekLabel, localTime } from "./time";
 import { sendSpeech, type SpeechType, TtsError } from "./tts";
 
@@ -44,18 +46,17 @@ const HELP = [
   "<b>NABOT</b> — học tiếng Anh mỗi ngày",
   "",
   "/topic — chọn hoặc xem chủ đề tuần",
-  "/vocab — nhận 1 từ vựng tiếp theo",
+  "/vocab — xem lại từ đang học (chưa có thì nhận từ mới)",
   "/idiom — nhận 1 thành ngữ / câu hay",
   "/translate — luyện dịch Việt → Anh (nhắn bản dịch, Claude chấm)",
   "/add &lt;từ hoặc câu&gt; #chủ_đề — thêm vào kho cá nhân",
   "/more — học thêm ngoài kế hoạch ngày",
-  "/saved — xem danh sách 📌 Học sau",
-  "/settings — chỉnh số từ / thành ngữ / câu dịch mỗi ngày và giờ nhắc lại",
-  "/stats — xem tiến độ: hôm nay, tuần này, từ cần ôn, chuỗi ngày học",
+  "/settings — chỉnh số thành ngữ / câu dịch mỗi ngày và giờ nhắc lại",
+  "/stats — xem tiến độ: hôm nay, tuần này, từ đang học, chuỗi ngày học",
   "",
-  "Mặc định mỗi ngày bot tự gửi <b>3 từ vựng – 2 thành ngữ – 1 câu dịch</b>, rải đều theo khung giờ.",
-  "Bấm <b>✅ Đã nhớ</b> để giãn lịch ôn (1 → 3 → 7 → 14 → 30 ngày), <b>🔁 Ôn lại sau</b> để gặp lại vào ngày mai,",
-  "<b>📌 Học sau</b> để cất lại, thôi nhắc. Chưa bấm gì thì bot 🔔 nhắc lại sau 1 giờ (chỉnh trong /settings).",
+  "📘 <b>Từ vựng học từng từ một</b>: bot gửi 1 từ rồi 🔔 nhắc lại mỗi giờ (07:00–22:00)",
+  "cho tới khi bạn bấm <b>✅ Đã nhớ</b>, khi đó mới gửi từ mới.",
+  "Mỗi ngày bot còn gửi <b>1 thành ngữ và 1 câu dịch</b> theo khung giờ.",
   "<b>🔊 Nghe</b> để nghe phát âm từ và câu ví dụ.",
 ].join("\n");
 
@@ -105,7 +106,7 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
   const settingsMessage = async () => {
     const [{ plan, custom, defaults }, remind] = await Promise.all([getPlan(env), getRemindHours(env)]);
     return [
-      planText(plan, custom, defaults, config.sendSlots, remind),
+      planText(plan, custom, defaults, config.sendSlots, remind, hoursLabel(config.vocabHours)),
       { parse_mode: "HTML" as const, reply_markup: planKeyboard(plan, remind.hours) },
     ] as const;
   };
@@ -147,17 +148,15 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
   });
 
   b.command("more", async (ctx) => {
-    const due = await repo.countDue(env.DB, repo.isoNow());
     await ctx.reply("📚 Học thêm ngoài kế hoạch ngày (không giới hạn, không làm giảm phần bot tự gửi):", {
-      reply_markup: moreKeyboard(due),
+      reply_markup: moreKeyboard(),
     });
   });
 
   b.command("settings", async (ctx) => {
-    // Cho phép gõ nhanh: /settings vocab 5 | /settings remind 4 | /settings reset
+    // Cho phép gõ nhanh: /settings idiom 2 | /settings remind 4 | /settings reset
     const [key, value] = ctx.match.trim().toLowerCase().split(/\s+/);
     const alias: Record<string, repo.PlanKey> = {
-      vocab: "vocab", tu: "vocab", "từ": "vocab",
       idiom: "expression", expression: "expression", "thành_ngữ": "expression",
       drill: "drill", translate: "drill", "dịch": "drill",
     };
@@ -234,12 +233,19 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
     const result = await repo.applyReviewResponse(env.DB, type, id, response);
     const status =
       result.status === "remembered"
-        ? "🎉 Đã thuộc — không nhắc lại nữa"
-        : response === "remembered"
-          ? `✅ Đã nhớ · ôn lại sau ${result.nextInDays} ngày`
-          : `🔁 Sẽ ôn lại sau ${result.nextInDays} ngày`;
+        ? "✅ Đã nhớ — không nhắc lại nữa"
+        : `🔁 Sẽ ôn lại sau ${result.nextInDays} ngày`; // nút cũ trên tin đã gửi trước đây
     await rerenderCard(ctx, env, ctx.match[1] as ShortType, id, status);
     await ctx.answerCallbackQuery(status);
+    // Nhớ xong từ đang học thì gửi luôn từ mới (trong khung giờ từ vựng; ngoài giờ thì sáng mai cron gửi).
+    if (type === "vocab" && result.status === "remembered") {
+      const minutes = localTime(new Date(), config.timezone).minutes;
+      if (withinHours(minutes, config.vocabHours)) {
+        await replyDeliver(ctx, await deliverVocab(env, ctx.api, ctx.chat!.id, { trigger: "command" }), "từ vựng");
+      } else {
+        await ctx.reply(`🌙 Từ mới sẽ được gửi lúc ${hoursLabel(config.vocabHours).split("–")[0]} sáng mai.`);
+      }
+    }
   });
 
   // 📌 Học sau: cất vào danh sách, thôi nhắc.
@@ -302,7 +308,7 @@ export async function createBot(env: Env, botInfo?: BotInfo): Promise<Bot> {
     const kind = ctx.match[1];
     // Nút trong tin "đã đủ quota" thì gỡ đi; nút trong menu /more thì giữ để bấm tiếp.
     if (ctx.callbackQuery.message?.text?.startsWith("Hôm nay")) await ctx.editMessageReplyMarkup({ reply_markup: undefined });
-    if (kind === "v") await replyDeliver(ctx, await deliverVocab(env, ctx.api, chatId, { ...opts, mode: "new" }), "từ vựng");
+    if (kind === "v") await replyDeliver(ctx, await deliverVocab(env, ctx.api, chatId, opts), "từ vựng");
     else if (kind === "e") await replyDeliver(ctx, await deliverExpression(env, ctx.api, chatId, opts), "thành ngữ");
     else if (kind === "d") await replyDeliver(ctx, await deliverDrill(env, ctx.api, chatId, opts), "câu dịch");
     else {

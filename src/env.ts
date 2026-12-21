@@ -17,6 +17,8 @@ export interface Env {
   ANTHROPIC_MODEL: string;
   /** Số giờ chờ rồi nhắc lại từ / thành ngữ chưa phản hồi (mặc định 1, 0 = tắt). Đè được bằng /settings. */
   REMIND_HOURS?: string;
+  /** Khung giờ gửi / nhắc từ vựng, vd "07:00-22:00" (mặc định). Ngoài khung này bot không gửi từ. */
+  VOCAB_HOURS?: string;
   /** Giọng đọc Aura-1 cho nút 🔊 Nghe (mặc định asteria). */
   TTS_VOICE?: string;
 
@@ -34,8 +36,11 @@ export interface DailyPlan {
   drill: number;
 }
 
-/** Mặc định khi không đặt gì: 3 từ vựng – 2 thành ngữ – 1 câu dịch. */
-export const DEFAULT_PLAN: DailyPlan = { vocab: 3, expression: 2, drill: 1 };
+/**
+ * Mặc định mỗi ngày: 1 thành ngữ – 1 câu dịch theo khung giờ. Từ vựng không theo số lượng/ngày
+ * (học từng từ, xong Đã nhớ mới sang từ mới) nên plan.vocab không còn dùng để gửi.
+ */
+export const DEFAULT_PLAN: DailyPlan = { vocab: 0, expression: 1, drill: 1 };
 
 /** Giới hạn khi chỉnh qua /settings. */
 export const PLAN_LIMITS: DailyPlan = { vocab: 15, expression: 10, drill: 10 };
@@ -51,6 +56,8 @@ export interface Config {
   defaultPlan: DailyPlan;
   /** Giờ nhắc lại mặc định (giá trị bạn đặt qua bot nằm trong D1). */
   defaultRemindHours: number;
+  /** Khung giờ gửi / nhắc từ vựng (phút trong ngày, giờ địa phương), tính cả hai đầu. */
+  vocabHours: { start: number; end: number };
   ownerId: number;
 }
 
@@ -68,6 +75,13 @@ export function parseSlots(raw: string | undefined): string[] {
     .sort();
 }
 
+/** "07:00-22:00" -> phút trong ngày; sai định dạng thì dùng 07:00–22:00. */
+export function parseHours(raw: string | undefined): { start: number; end: number } {
+  const m = (raw ?? "").match(/^\s*(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})\s*$/);
+  if (!m) return { start: 7 * 60, end: 22 * 60 };
+  return { start: Number(m[1]) * 60 + Number(m[2]), end: Number(m[3]) * 60 + Number(m[4]) };
+}
+
 export function loadConfig(env: Env): Config {
   return {
     timezone: env.TIMEZONE || "Asia/Ho_Chi_Minh",
@@ -78,6 +92,7 @@ export function loadConfig(env: Env): Config {
       drill: intOr(env.DAILY_DRILL_QUOTA, DEFAULT_PLAN.drill),
     },
     defaultRemindHours: Math.max(0, Math.min(REMIND_HOURS_LIMIT, intOr(env.REMIND_HOURS, DEFAULT_REMIND_HOURS))),
+    vocabHours: parseHours(env.VOCAB_HOURS),
     ownerId: intOr(env.OWNER_TELEGRAM_ID, 0),
   };
 }

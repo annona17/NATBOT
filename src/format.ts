@@ -90,9 +90,6 @@ function favLabel(isFavorite: boolean): string {
 function reviewKeyboard(type: ShortType, id: number, isFavorite: boolean): InlineKeyboard {
   return new InlineKeyboard()
     .text("✅ Đã nhớ", `rv:${type}:${id}:rem`)
-    .text("🔁 Ôn lại sau", `rv:${type}:${id}:later`)
-    .row()
-    .text("📌 Học sau", `sv:${type}:${id}`)
     .text(favLabel(isFavorite), `fav:${type}:${id}`)
     .text("🔊 Nghe", `tts:${type}:${id}`);
 }
@@ -216,23 +213,40 @@ export interface RemindSetting {
   defaults: number;
 }
 
-export function planText(plan: DailyPlan, custom: Set<PlanKey>, defaults: DailyPlan, slots: string[], remind: RemindSetting): string {
+/** Khung giờ phút-trong-ngày -> "07:00–22:00". */
+export function hoursLabel(h: { start: number; end: number }): string {
+  const f = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  return `${f(h.start)}–${f(h.end)}`;
+}
+
+/** Loại theo kế hoạch ngày (từ vựng học từng từ, không theo số lượng). */
+const PLAN_KEYS: PlanKey[] = ["expression", "drill"];
+
+export function planText(
+  plan: DailyPlan,
+  custom: Set<PlanKey>,
+  defaults: DailyPlan,
+  slots: string[],
+  remind: RemindSetting,
+  vocabHours = "07:00–22:00",
+): string {
   const lines = ["⚙️ <b>Kế hoạch mỗi ngày</b>", ""];
-  for (const k of Object.keys(PLAN_LABEL) as PlanKey[]) {
+  lines.push(`📘 Từ vựng: <b>từng từ một</b> — nhắc lại tới khi bấm ✅ Đã nhớ rồi mới sang từ mới`);
+  for (const k of PLAN_KEYS) {
     lines.push(`${PLAN_LABEL[k]}: <b>${plan[k]}</b>${custom.has(k) ? ` <i>(tự đặt, mặc định ${defaults[k]})</i>` : " <i>(mặc định)</i>"}`);
   }
-  const remindVal = remind.hours > 0 ? `sau <b>${remind.hours}</b> giờ` : "<b>tắt</b> (chỉ ôn lại hôm sau)";
+  const remindVal = remind.hours > 0 ? `mỗi <b>${remind.hours}</b> giờ (${vocabHours})` : "<b>tắt</b> (gõ /vocab để xem lại)";
   lines.push(
-    `🔔 Nhắc lại mục chưa trả lời: ${remindVal}${remind.custom ? ` <i>(tự đặt, mặc định ${remind.defaults})</i>` : " <i>(mặc định)</i>"}`,
+    `🔔 Nhắc lại từ đang học: ${remindVal}${remind.custom ? ` <i>(tự đặt, mặc định ${remind.defaults})</i>` : " <i>(mặc định)</i>"}`,
   );
-  lines.push("", `Bot tự gửi rải đều vào các khung giờ: ${slots.join(" · ")}.`);
+  lines.push("", `Thành ngữ và câu dịch được rải vào các khung giờ: ${slots.join(" · ")}.`);
   lines.push("Muốn học thêm lúc nào cũng được: /more");
   return lines.join("\n");
 }
 
 export function planKeyboard(plan: DailyPlan, remindHours: number): InlineKeyboard {
   const kb = new InlineKeyboard();
-  for (const k of Object.keys(PLAN_LABEL) as PlanKey[]) {
+  for (const k of PLAN_KEYS) {
     kb.text("➖", `plan:${k}:-`).text(`${PLAN_LABEL[k]}: ${plan[k]}`, `plan:${k}:=`).text("➕", `plan:${k}:+`).row();
   }
   kb.text("➖", "plan:remind:-")
@@ -269,14 +283,12 @@ export function savedKeyboard(items: SavedItem[]): InlineKeyboard | undefined {
   return kb;
 }
 
-export function moreKeyboard(dueCount: number): InlineKeyboard {
-  const kb = new InlineKeyboard()
-    .text("📘 1 từ mới", "more:v")
+export function moreKeyboard(): InlineKeyboard {
+  return new InlineKeyboard()
+    .text("📘 Từ đang học", "more:v")
     .text("💬 1 thành ngữ", "more:e")
     .row()
     .text("📝 1 câu dịch", "more:d");
-  if (dueCount > 0) kb.text(`🔁 Ôn ${dueCount} mục đến hạn`, "more:r");
-  return kb;
 }
 
 // ------------------------------------------------------------------ thống kê
@@ -295,17 +307,17 @@ export function statsText(s: Stats): string {
   lines.push(s.streak.activeToday || s.streak.days === 0 ? streak : `${streak} <i>(hôm nay chưa học — học 1 mục để giữ chuỗi)</i>`);
 
   lines.push("", `<b>Hôm nay</b> (${dd}/${mm})`);
-  for (const k of Object.keys(STATS_LABEL) as PlanKey[]) {
+  lines.push(`${STATS_LABEL.vocab}: <b>${s.sentToday.vocab}</b> · 🔔 nhắc lại: <b>${s.reviewedToday}</b> lần`);
+  for (const k of PLAN_KEYS) {
     const done = s.plan[k] > 0 && s.sentToday[k] >= s.plan[k];
     lines.push(`${STATS_LABEL[k]}: <b>${s.sentToday[k]}/${s.plan[k]}</b>${done ? " ✅" : ""}`);
   }
-  lines.push(`🔁 Đã ôn: <b>${s.reviewedToday}</b> từ`);
 
   const w = s.weekStats;
   const topic = s.weekTopic ? ` · ${esc(s.weekTopic.name)}` : "";
   lines.push("", `<b>Tuần này</b> (${esc(s.week)}${topic})`);
   lines.push(`📘 Từ mới: <b>${w.newVocab}</b>`);
-  lines.push(`✅ Đã nhớ: <b>${w.remembered}</b> · 🔁 Ôn lại sau: <b>${w.later}</b>`);
+  lines.push(`✅ Đã nhớ: <b>${w.remembered}</b>`);
   lines.push(
     `📝 Câu đã dịch: <b>${w.translations}</b>` + (w.avgScore !== null ? ` · điểm TB <b>${viNumber(w.avgScore)}</b>/10` : ""),
   );
@@ -313,19 +325,19 @@ export function statsText(s: Stats): string {
   const t = s.totals;
   lines.push("", "<b>Tổng</b>");
   lines.push(`📚 Đang học: <b>${t.learning}</b> từ · 🎓 Đã thuộc: <b>${t.remembered}</b> từ`);
-  lines.push(`⭐ Yêu thích: <b>${t.favorites}</b> · 📌 Học sau: <b>${t.saved}</b> · ✍️ Bạn tự thêm: <b>${t.userAdded}</b>`);
+  lines.push(`⭐ Yêu thích: <b>${t.favorites}</b> · ✍️ Bạn tự thêm: <b>${t.userAdded}</b>`);
 
   lines.push("");
-  if (s.dueCount === 0) lines.push("<b>Cần ôn</b>: không có mục nào đến hạn 👏");
+  const a = s.activeWord;
+  if (!a) lines.push("<b>Từ đang học</b>: chưa có — gõ /vocab để nhận từ mới");
   else {
-    lines.push(`<b>Cần ôn</b>: <b>${s.dueCount}</b> mục đến hạn`);
-    for (const d of s.dueItems) lines.push(`• <b>${esc(d.text)}</b>${d.meaning_vi ? ` — ${esc(d.meaning_vi)}` : ""}`);
-    if (s.dueCount > s.dueItems.length) lines.push(`<i>… và ${s.dueCount - s.dueItems.length} mục khác</i>`);
+    lines.push(`<b>Từ đang học</b>: <b>${esc(a.text)}</b>${a.meaning_vi ? ` — ${esc(a.meaning_vi)}` : ""}`);
+    lines.push(`<i>Đã nhắc ${a.reminders} lần · bấm ✅ Đã nhớ để sang từ mới</i>`);
   }
   return lines.join("\n");
 }
 
 /** Có mục đến hạn thì thêm nút ôn ngay (dùng lại handler more:r). */
 export function statsKeyboard(s: Stats): InlineKeyboard | undefined {
-  return s.dueCount > 0 ? new InlineKeyboard().text("🔁 Ôn ngay", "more:r") : undefined;
+  return s.activeWord ? new InlineKeyboard().text("📘 Xem lại từ đang học", "more:v") : undefined;
 }

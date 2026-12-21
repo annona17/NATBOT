@@ -1,6 +1,6 @@
 # NABOT — bot Telegram học tiếng Anh cá nhân
 
-3 luồng: từ vựng theo chủ đề tuần (gửi từng từ, 3–5 từ/ngày) · thành ngữ & câu hay · luyện dịch Việt → Anh.
+3 luồng: từ vựng theo chủ đề tuần (học từng từ: nhắc mỗi giờ tới khi Đã nhớ mới sang từ mới) · thành ngữ & câu hay · luyện dịch Việt → Anh.
 
 Chạy trên **Cloudflare Workers + D1** (gói Free): Telegram gọi webhook vào Worker,
 Cron Trigger mỗi 30 phút kiểm tra khung giờ để gửi tin.
@@ -87,16 +87,14 @@ npm run webhook -- https://nabot.<tên-tài-khoản>.workers.dev
 | Lệnh / nút | Việc |
 |---|---|
 | `/topic` | xem / chọn chủ đề tuần: bấm nhóm (vd Tài chính ›) rồi chọn chủ đề con (vd Thuế). Lưu theo tuần ISO, tuần mới chưa chọn thì dùng chủ đề gần nhất |
-| `/vocab` | gửi 1 từ: từ đến hạn ôn trước, rồi từ mới theo chủ đề tuần. Đủ kế hoạch ngày thì hỏi học thêm |
+| `/vocab` | gửi lại từ đang học (chưa bấm Đã nhớ); chưa có thì gửi 1 từ mới theo chủ đề tuần |
 | `/idiom` | gửi 1 thành ngữ / câu hay chưa gửi, ưu tiên chủ đề tuần |
 | `/translate` | gửi 1 câu tiếng Việt (ưu tiên mức 2–3); tin nhắn tiếp theo của bạn là bản dịch, Claude chấm điểm 0–10, chỉ lỗi thì / giới từ / collocation, gợi ý cách nói tự nhiên. Có nút Xem đáp án / Bỏ qua |
-| `/settings` | chỉnh số mục mỗi ngày và số giờ nhắc lại bằng nút ➖ ➕, hoặc gõ `/settings vocab 5`, `/settings idiom 1`, `/settings drill 2`, `/settings remind 4` (0 = tắt), `/settings reset` |
-| `/more` | học thêm ngoài kế hoạch: 1 từ mới / 1 thành ngữ / 1 câu dịch / ôn các mục đến hạn |
-| `/saved` | danh sách 📌 Học sau; bấm một mục để lấy ra và học lại ngay |
-| `/stats` | tiến độ: **hôm nay** (từ / thành ngữ / câu dịch so với kế hoạch, số từ đã ôn), **tuần này** (từ mới, số lần Đã nhớ / Ôn lại sau, số câu đã dịch + điểm TB, chủ đề tuần), **tổng** (đang học, đã thuộc, yêu thích, tự thêm), **cần ôn** (tối đa 5 từ đến hạn sớm nhất + nút 🔁 Ôn ngay) và 🔥 chuỗi ngày học liên tiếp. Ngày tính theo `TIMEZONE`; hôm nay chưa học thì chuỗi vẫn giữ đến hết ngày |
+| `/settings` | chỉnh số thành ngữ / câu dịch mỗi ngày và số giờ nhắc lại từ bằng nút ➖ ➕, hoặc gõ `/settings idiom 2`, `/settings drill 2`, `/settings remind 4` (0 = tắt), `/settings reset` |
+| `/more` | học thêm ngoài kế hoạch: từ đang học / 1 thành ngữ / 1 câu dịch |
+| `/stats` | tiến độ: **hôm nay** (số từ mới và số lần nhắc lại; thành ngữ / câu dịch so với kế hoạch), **tuần này** (từ mới, số lần Đã nhớ, số câu đã dịch + điểm TB, chủ đề tuần), **tổng** (đang học, đã thuộc, yêu thích, tự thêm), **từ đang học** (số lần đã nhắc + nút xem lại) và 🔥 chuỗi ngày học liên tiếp. Ngày tính theo `TIMEZONE`; hôm nay chưa học thì chuỗi vẫn giữ đến hết ngày |
 | `/add <từ hoặc câu> #chủ_đề` | Claude điền phiên âm, nghĩa, ví dụ rồi lưu (source = user); có nút Hoàn tác |
-| ✅ Đã nhớ / 🔁 Ôn lại sau | (thẻ từ vựng và thành ngữ) lịch ôn 1 → 3 → 7 → 14 → 30 ngày; qua mốc cuối là đã thuộc. Ôn lại sau = về mốc 1 ngày |
-| 📌 Học sau | cất vào danh sách `/saved`, bot thôi nhắc mục này |
+| ✅ Đã nhớ | thôi nhắc mục này (đã thuộc). Với từ vựng: bot gửi luôn từ mới (ngoài khung giờ từ vựng thì sáng hôm sau) |
 | ⭐ Lưu | bật/tắt yêu thích |
 | 🔊 Nghe | tin thoại phát âm: đọc từ / thành ngữ 2 lần (ngắt nghỉ) rồi đọc câu ví dụ. Dưới đáp án câu dịch có 🔊 Nghe đáp án |
 
@@ -105,30 +103,31 @@ Từ lấy từ PDF chưa có ví dụ: lần đầu gửi, bot nhờ Claude đi
 
 Model Claude đặt ở `ANTHROPIC_MODEL` trong `wrangler.jsonc` (đang dùng `claude-haiku-5-5`).
 
-## Kế hoạch mỗi ngày
+## Lịch gửi
 
-Mặc định **3 từ vựng – 2 thành ngữ – 1 câu dịch** (`DAILY_*_QUOTA` trong `wrangler.jsonc`).
-Giá trị đặt qua `/settings` lưu trong D1 (bảng `settings`) và đè lên mặc định; `/settings reset` để quay lại.
+### Từ vựng: từng từ một
 
-Cron chạy mỗi 30 phút. Ở mỗi khung giờ (`SEND_SLOTS`), bot gửi:
-- 1 từ đến hạn ôn (nếu có) — không tính vào kế hoạch;
-- phần kế hoạch của khung đó: từ vựng và thành ngữ xen kẽ, câu dịch ở khung cuối ngày.
-  Với 3-2-1 và 5 khung: 08:00 từ · 11:30 thành ngữ · 14:00 từ · 17:30 thành ngữ · 21:00 từ + câu dịch.
+- Bot gửi 1 từ theo chủ đề tuần rồi 🔔 *nhắc lại* từ đó mỗi `REMIND_HOURS` giờ (mặc định 1; chỉnh bằng
+  `/settings remind <giờ>`, 0 = tắt), không giới hạn số lần, cho tới khi bạn bấm **✅ Đã nhớ**.
+- Bấm Đã nhớ thì gửi luôn từ mới. Không có giới hạn số từ mỗi ngày.
+- Chỉ gửi / nhắc trong `VOCAB_HOURS` (mặc định `07:00-22:00`, giờ `TIMEZONE`). Bấm Đã nhớ ngoài khung đó thì
+  07:00 sáng hôm sau mới có từ mới. Gõ `/vocab` thì lúc nào cũng xem được từ đang học.
+- Đã nhớ là xong, bot không tự gửi lại (chưa có ôn giãn cách; ôn cuối tuần sẽ làm sau).
+
+### Thành ngữ và câu dịch theo khung giờ
+
+Mặc định **1 thành ngữ – 1 câu dịch** mỗi ngày (`DAILY_EXPRESSION_QUOTA`, `DAILY_DRILL_QUOTA` trong
+`wrangler.jsonc`; `DAILY_VOCAB_QUOTA` không còn dùng). Giá trị đặt qua `/settings` lưu trong D1 (bảng
+`settings`) và đè lên mặc định; `/settings reset` để quay lại.
+
+Cron chạy mỗi 30 phút. Ở các khung giờ (`SEND_SLOTS`) bot rải phần kế hoạch, câu dịch ở khung cuối ngày.
+Với 1-1 và 5 khung: 14:00 thành ngữ · 21:00 câu dịch. Thành ngữ / câu dịch không được nhắc lại.
 
 Đầu mỗi tuần (khung giờ đầu tiên của tuần ISO, thường là 08:00 thứ Hai), nếu tuần đó chưa chọn chủ đề
 thì bot gửi tin 📅 *Tuần mới* kèm nút chọn chủ đề; không chọn thì dùng tiếp chủ đề gần nhất. Mỗi tuần nhắc 1 lần.
 
 Lỡ một khung (cron lỗi) thì khung sau gửi bù; cron chạy lại cùng khung không gửi trùng (bảng `slot_runs`).
 Học thêm bằng lệnh hay `/more` **không** làm giảm phần bot tự gửi.
-
-### Nhắc lại mục chưa trả lời
-
-Thẻ từ vựng / thành ngữ gửi đi mà bạn **chưa bấm nút nào** (✅ Đã nhớ, 🔁 Ôn lại sau, 📌 Học sau) sẽ được
-gửi lại với nhãn 🔔 *Nhắc lại* sau `REMIND_HOURS` giờ (mặc định 1 — tức 1 giờ nhắc 1 lần; chỉnh bằng `/settings remind <giờ>`, 0 = tắt):
-- giữa các khung giờ: cron mỗi 30 phút nhắc tối đa 1 mục, chỉ trong giờ học (từ khung đầu đến khung cuối,
-  vd 08:00–21:00); ở khung giờ thì mục đến hạn được gửi trước phần kế hoạch như cũ;
-- cứ mỗi `REMIND_HOURS` giờ lại nhắc, không giới hạn số lần, cho tới khi bạn bấm nút;
-- lịch ôn thường (đã bấm nút, tới ngày ôn) vẫn chỉ gửi đúng khung giờ.
 
 ### Phát âm (🔊 Nghe)
 

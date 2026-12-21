@@ -8,7 +8,7 @@
  */
 import { Api } from "grammy";
 import { type DailyPlan, type Env, loadConfig } from "./env";
-import { deliverDrill, deliverDue, deliverExpression, deliverVocab, getPlan } from "./flows";
+import { deliverDrill, deliverExpression, deliverVocab, getPlan } from "./flows";
 import { esc, topicKeyboard, topicLabel } from "./format";
 import * as repo from "./repo";
 import type { PlanKey } from "./repo";
@@ -74,14 +74,9 @@ async function promptWeekTopic(env: Env, api: Api, chatId: number, localDate: st
   return true;
 }
 
-/** Trong giờ học (từ khung đầu tới khung cuối trong ngày) thì mới nhắc lại giữa các khung. */
-export function withinActiveHours(minutes: number, slots: string[]): boolean {
-  if (!slots.length) return false;
-  const toMin = (s: string) => {
-    const [h, m] = s.split(":").map(Number);
-    return h * 60 + m;
-  };
-  return minutes >= toMin(slots[0]) && minutes <= toMin(slots[slots.length - 1]);
+/** Trong khung giờ từ vựng (vd 07:00–22:00, tính cả hai đầu) thì mới gửi / nhắc từ. */
+export function withinHours(minutes: number, hours: { start: number; end: number }): boolean {
+  return minutes >= hours.start && minutes <= hours.end;
 }
 
 export async function runScheduled(env: Env, now: Date, api?: Api): Promise<SlotRunResult> {
@@ -91,40 +86,35 @@ export async function runScheduled(env: Env, now: Date, api?: Api): Promise<Slot
   const telegram = api ?? new Api(env.TELEGRAM_BOT_TOKEN);
   const chatId = config.ownerId;
 
-  if (!slot) {
-    // Giữa các khung giờ: chỉ nhắc lại 1 mục gửi rồi mà chưa phản hồi (đã quá REMIND_HOURS giờ),
-    // và chỉ trong giờ học để không nhắc lúc nửa đêm.
-    const sent: string[] = [];
-    if (withinActiveHours(local.minutes, config.sendSlots)) {
-      const res = await deliverDue(env, telegram, chatId, { trigger: "schedule", slot: null, force: true, now, awaitingOnly: true });
-      if (res.status === "sent") sent.push("reminder");
-    }
-    return { slot: null, skipped: "no_slot", sent };
+  // Từ vựng (mỗi lần cron chạy, trong khung giờ từ vựng): nhắc lại từ đang học khi tới giờ,
+  // hoặc gửi từ mới nếu từ trước đã bấm Đã nhớ.
+  const vocabSent: string[] = [];
+  if (withinHours(local.minutes, config.vocabHours)) {
+    const res = await deliverVocab(env, telegram, chatId, { trigger: "schedule", slot, force: true, now, onlyIfDue: true });
+    if (res.status === "sent") vocabSent.push(res.isReview ? "reminder" : "vocab");
   }
-  if (!(await repo.claimSlot(env.DB, local.date, slot))) return { slot, skipped: "already_ran", sent: [] };
+
+  if (!slot) return { slot: null, skipped: "no_slot", sent: vocabSent };
+  if (!(await repo.claimSlot(env.DB, local.date, slot))) return { slot, skipped: "already_ran", sent: vocabSent };
 
   const { plan } = await getPlan(env);
-  const target = targetUpTo(plan, config.sendSlots.length, config.sendSlots.indexOf(slot));
+  // Từ vựng không theo kế hoạch ngày (vocab = 0) để thành ngữ / câu dịch rải đúng khung.
+  const target = targetUpTo({ ...plan, vocab: 0 }, config.sendSlots.length, config.sendSlots.indexOf(slot));
   const opts = { trigger: "schedule" as const, slot, force: true, now };
-  const sent: string[] = [];
+  const sent: string[] = [...vocabSent];
 
-  // Đầu tuần mới: nhắc chọn chủ đề trước khi gửi bài của khung giờ.
+  // Đầu tuần mới: nhắc chọn chủ đề.
   const topicPrompt = await promptWeekTopic(env, telegram, chatId, local.date);
 
-  // 1 mục đến hạn (ôn tập hoặc nhắc lại) mỗi khung, không tính vào kế hoạch mục mới.
-  const review = await deliverDue(env, telegram, chatId, opts);
-  if (review.status === "sent") sent.push("review");
-
-  for (const type of ["vocab", "expression", "drill"] as PlanKey[]) {
+  // Thành ngữ và câu dịch theo kế hoạch ngày, rải vào các khung giờ.
+  for (const type of ["expression", "drill"] as PlanKey[]) {
     const already = await repo.countSentToday(env.DB, local.date, type, true);
     let missing = target[type] - already;
     while (missing > 0 && sent.length < MAX_PER_RUN + 1) {
       const res =
-        type === "vocab"
-          ? await deliverVocab(env, telegram, chatId, { ...opts, mode: "new" })
-          : type === "expression"
-            ? await deliverExpression(env, telegram, chatId, { ...opts, mode: "new" })
-            : await deliverDrill(env, telegram, chatId, opts);
+        type === "expression"
+          ? await deliverExpression(env, telegram, chatId, { ...opts, mode: "new" })
+          : await deliverDrill(env, telegram, chatId, opts);
       if (res.status !== "sent") break;
       sent.push(type);
       missing--;

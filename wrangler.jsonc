@@ -31,11 +31,12 @@
   "vars": {
     "TIMEZONE": "Asia/Ho_Chi_Minh",
     "SEND_SLOTS": "08:00,11:30,14:00,17:30,21:00",
-    "DAILY_VOCAB_QUOTA": "3",
-    "DAILY_EXPRESSION_QUOTA": "2",
+    "DAILY_VOCAB_QUOTA": "0",
+    "DAILY_EXPRESSION_QUOTA": "1",
     "DAILY_DRILL_QUOTA": "1",
     // Từ / thành ngữ gửi rồi mà chưa bấm nút: nhắc lại sau bấy nhiêu giờ (0 = tắt). Chỉnh được qua /settings.
     "REMIND_HOURS": "1",
+    "VOCAB_HOURS": "07:00-22:00",
     // Giọng đọc cho nút 🔊 Nghe (Aura-1): asteria, luna, athena, hera (nữ) · orion, arcas, perseus, zeus (nam)…
     "TTS_VOICE": "asteria",
     "ANTHROPIC_MODEL": "claude-haiku-5-5"

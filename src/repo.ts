@@ -234,12 +234,13 @@ export interface SendRecord {
  */
 export async function recordSend(db: D1Database, rec: SendRecord, now: Date = new Date(), remindHours = 0): Promise<void> {
   const nowIso = isoNow(now);
-  const remindable = rec.itemType !== "drill";
+  // Chỉ từ vựng được nhắc lại (mỗi remindHours giờ tới khi bấm Đã nhớ); thành ngữ / câu dịch gửi 1 lần.
+  const remindable = rec.itemType === "vocab";
   const prev = await getReview(db, rec.itemType, rec.itemId);
   // Lần gửi này là nhắc lại nếu lần gửi trước vẫn chưa được phản hồi.
   const nag = remindable && prev?.status === "learning" && prev.awaiting_since ? prev.nag_count + 1 : 0;
   const quick = remindable && remindHours > 0;
-  const firstReview = isoNow(quick ? new Date(now.getTime() + remindHours * 3_600_000) : addDays(now, REVIEW_INTERVALS_DAYS[0]));
+  const firstReview = quick ? isoNow(new Date(now.getTime() + remindHours * 3_600_000)) : null;
   const awaiting = remindable ? nowIso : null;
   await db.batch([
     db
@@ -293,15 +294,12 @@ export async function applyReviewResponse(
   let status: ReviewItem["status"];
   let nextInDays: number | null;
   if (response === "remembered") {
+    // Đã nhớ là xong: không tự gửi lại (ôn cuối tuần sẽ làm riêng sau).
     newStage = stage + 1;
-    if (newStage >= REVIEW_INTERVALS_DAYS.length) {
-      status = "remembered";
-      nextInDays = null;
-    } else {
-      status = "learning";
-      nextInDays = REVIEW_INTERVALS_DAYS[newStage];
-    }
+    status = "remembered";
+    nextInDays = null;
   } else {
+    // "Ôn lại sau": nút cũ còn trên các tin đã gửi trước đây, vẫn xử lý được.
     newStage = 0;
     status = "learning";
     nextInDays = REVIEW_INTERVALS_DAYS[0];
@@ -549,6 +547,20 @@ export async function pickDue(
     )
     .bind(now)
     .first<{ item_type: "vocab" | "expression"; item_id: number }>();
+}
+
+/**
+ * Từ đang học: từ gửi gần nhất mà chưa bấm Đã nhớ. Mỗi lúc chỉ có một từ như vậy; bot nhắc lại
+ * nó mỗi remindHours giờ và chỉ gửi từ mới khi không còn từ nào đang học.
+ */
+export async function getActiveVocab(db: D1Database): Promise<(Vocab & { next_review_at: string | null }) | null> {
+  return db
+    .prepare(
+      `SELECT ${VOCAB_COLS}, r.next_review_at FROM review_items r JOIN vocabulary v ON v.id = r.item_id
+       WHERE r.item_type = 'vocab' AND r.status = 'learning' AND r.awaiting_since IS NOT NULL AND v.is_active = 1
+       ORDER BY r.awaiting_since DESC, r.id DESC LIMIT 1`,
+    )
+    .first<Vocab & { next_review_at: string | null }>();
 }
 
 // ------------------------------------------------------------------ thống kê (/stats)

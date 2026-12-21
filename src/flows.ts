@@ -32,12 +32,15 @@ export interface DeliverOptions {
   mode?: "auto" | "review" | "new";
   /** Thời điểm gửi (cron truyền thời điểm theo lịch; mặc định là bây giờ). */
   now?: Date;
+  /** Từ vựng (cron): từ đang học chỉ gửi lại khi đã tới giờ nhắc; chưa tới thì trả "waiting". */
+  onlyIfDue?: boolean;
 }
 
 export type DeliverResult =
   | { status: "sent"; isReview: boolean }
   | { status: "quota_reached"; quota: number }
-  | { status: "empty" };
+  | { status: "empty" }
+  | { status: "waiting" };
 
 /** Số giờ chờ rồi nhắc lại mục chưa phản hồi (0 = tắt): giá trị bạn đặt qua /settings, không có thì mặc định. */
 export async function getRemindHours(env: Env): Promise<{ hours: number; custom: boolean; defaults: number }> {
@@ -73,21 +76,22 @@ async function quotaReached(env: Env, type: repo.PlanKey, localDate: string, opt
 
 // ------------------------------------------------------------------ từ vựng
 
+/**
+ * Từ vựng học từng từ một: còn từ đang học (gửi rồi, chưa bấm Đã nhớ) thì gửi lại từ đó (🔔 nhắc);
+ * không còn thì gửi 1 từ mới theo chủ đề tuần. Không giới hạn số từ mỗi ngày.
+ */
 export async function deliverVocab(env: Env, api: Api, chatId: number, opts: DeliverOptions): Promise<DeliverResult> {
-  const config = loadConfig(env);
   const now = opts.now ?? new Date();
-  const local = localTime(now, config.timezone);
-  const mode = opts.mode ?? "auto";
-
-  let word = mode === "new" ? null : await repo.pickDueVocab(env.DB, repo.isoNow(now));
-  const isReview = word !== null;
-  if (!word) {
-    if (mode === "review") return { status: "empty" };
-    const quota = await quotaReached(env, "vocab", local.date, opts);
-    if (quota !== null) return { status: "quota_reached", quota };
-    const topic = await currentTopic(env, now);
-    word = await repo.pickNewVocab(env.DB, topic?.id ?? null);
+  const active = await repo.getActiveVocab(env.DB);
+  if (active) {
+    // next_review_at NULL = đã tắt nhắc (/settings remind 0): cron không gửi lại, chỉ /vocab mới gửi.
+    if (opts.onlyIfDue && (active.next_review_at === null || active.next_review_at > repo.isoNow(now))) return { status: "waiting" };
+    const { next_review_at: _, ...word } = active;
+    await sendCard(env, api, chatId, { type: "vocab", item: word }, opts, true);
+    return { status: "sent", isReview: true };
   }
+  const topic = await currentTopic(env, now);
+  let word = await repo.pickNewVocab(env.DB, topic?.id ?? null);
   if (!word) return { status: "empty" };
 
   // Từ lấy từ PDF chưa có ví dụ: nhờ Claude điền rồi lưu lại, lần sau khỏi gọi.
@@ -101,8 +105,8 @@ export async function deliverVocab(env: Env, api: Api, chatId: number, opts: Del
     }
   }
 
-  await sendCard(env, api, chatId, { type: "vocab", item: word }, opts, isReview);
-  return { status: "sent", isReview };
+  await sendCard(env, api, chatId, { type: "vocab", item: word }, opts, false);
+  return { status: "sent", isReview: false };
 }
 
 type CardItem = { type: "vocab"; item: repo.Vocab } | { type: "expression"; item: repo.Expression };
@@ -270,8 +274,8 @@ export interface Stats {
   reviewedToday: number;
   weekStats: repo.WeekStats;
   totals: repo.TotalStats;
-  dueCount: number;
-  dueItems: { text: string; meaning_vi: string }[];
+  /** Từ đang học (chưa bấm Đã nhớ) và số lần đã nhắc lại; null nếu chưa có. */
+  activeWord: { text: string; meaning_vi: string; reminders: number } | null;
   streak: { days: number; activeToday: boolean };
 }
 
@@ -291,7 +295,6 @@ export function computeStreak(activeDates: Iterable<string>, today: string): { d
   return { days, activeToday };
 }
 
-export const STATS_DUE_LIMIT = 5;
 
 export async function getStats(env: Env, now: Date = new Date()): Promise<Stats> {
   const config = loadConfig(env);
@@ -299,10 +302,9 @@ export async function getStats(env: Env, now: Date = new Date()): Promise<Stats>
   const today = localTime(now, tz).date;
   const week = isoWeekLabel(today);
   const monday = isoWeekStart(today);
-  const nowIso = repo.isoNow(now);
   const utc = (localDate: string) => repo.isoNow(localDayStartUtc(localDate, tz));
 
-  const [{ plan }, vocab, expression, drill, reviewedToday, weekStats, totals, dueCount, dueItems, dates, weekTopic] =
+  const [{ plan }, vocab, expression, drill, reviewedToday, weekStats, totals, active, dates, weekTopic] =
     await Promise.all([
       getPlan(env),
       repo.countSentToday(env.DB, today, "vocab"),
@@ -316,8 +318,7 @@ export async function getStats(env: Env, now: Date = new Date()): Promise<Stats>
         toUtc: utc(addLocalDays(monday, 7)),
       }),
       repo.getTotalStats(env.DB),
-      repo.countDue(env.DB, nowIso),
-      repo.listDue(env.DB, nowIso, STATS_DUE_LIMIT),
+      repo.getActiveVocab(env.DB),
       repo.listActivityDates(env.DB, utcOffsetMinutes(now, tz)),
       repo.getWeekTopic(env.DB, week),
     ]);
@@ -331,8 +332,9 @@ export async function getStats(env: Env, now: Date = new Date()): Promise<Stats>
     reviewedToday,
     weekStats,
     totals,
-    dueCount,
-    dueItems,
+    activeWord: active
+      ? { text: active.word, meaning_vi: active.meaning_vi, reminders: (await repo.getReview(env.DB, "vocab", active.id))?.nag_count ?? 0 }
+      : null,
     streak: computeStreak(dates, today),
   };
 }
