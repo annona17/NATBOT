@@ -33,7 +33,7 @@ wrangler.jsonc           cấu hình Worker, D1, cron, biến môi trường
 
 | File | Nguồn | Ghi chú |
 |---|---|---|
-| `vocabulary/toeic_600.csv` | tách từ PDF TOEIC | chưa có ví dụ / lưu ý cách dùng |
+| `vocabulary/toeic_600.csv` | tách từ PDF TOEIC | đủ ví dụ, chưa có lưu ý cách dùng |
 | `vocabulary/tech_software.csv` | soạn tay | từ vựng phần mềm, đủ ví dụ |
 | `expressions/idioms.csv` | soạn tay | thành ngữ + câu dùng trong họp / email |
 | `drills/phrases_1000.csv` | tách từ PDF 1000 cụm từ | câu ngắn, mức cơ bản |
@@ -99,7 +99,7 @@ npm run webhook -- https://nabot.<tên-tài-khoản>.workers.dev
 | ⭐ Lưu | bật/tắt yêu thích |
 | 🔊 Nghe | tin thoại phát âm: đọc từ / thành ngữ 2 lần (ngắt nghỉ) rồi đọc câu ví dụ. Dưới đáp án câu dịch có 🔊 Nghe đáp án |
 
-Từ lấy từ PDF chưa có ví dụ: lần đầu gửi, bot nhờ Claude điền lưu ý + câu ví dụ và lưu thẳng vào D1.
+Từ chưa có câu ví dụ (vd thêm vào CSV mà để trống): lần đầu gửi, bot nhờ Claude điền lưu ý + câu ví dụ và lưu thẳng vào D1.
 `sync` không xóa phần này (ô trống trong CSV không ghi đè nội dung đã có).
 
 Model Claude đặt ở `ANTHROPIC_MODEL` trong `wrangler.jsonc` (đang dùng `claude-haiku-5-5`).
