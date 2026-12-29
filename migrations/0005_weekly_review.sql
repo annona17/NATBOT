@@ -6,6 +6,10 @@ ALTER TABLE review_items ADD COLUMN check_due TEXT;
 ALTER TABLE review_items ADD COLUMN mastery INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE review_items ADD COLUMN relearn INTEGER NOT NULL DEFAULT 0;
 
+-- Từ đã bấm Đã nhớ trước khi có ôn tuần: đưa vào lượt ôn Chủ nhật gần nhất (giờ Việt Nam).
+UPDATE review_items SET check_due = date('now', '+7 hours', 'weekday 0')
+WHERE item_type = 'vocab' AND status = 'remembered' AND check_due IS NULL;
+
 CREATE TABLE quiz_sessions (
   id          INTEGER PRIMARY KEY,
   week_label  TEXT NOT NULL UNIQUE,   -- tuần ISO, vd 2026-W52
